@@ -1,46 +1,30 @@
+# Block Physics Overhaul (1.20.1 Community Port)
 
-Source installation information for modders
--------------------------------------------
-This code follows the Minecraft Forge installation methodology. It will apply
-some small patches to the vanilla MCP source code, giving you and it access 
-to some of the data and functions you need to build a successful mod.
+An unofficial port and continuation of the **Block Physics Overhaul** mod for Minecraft **1.20.1 (Forge)**. This mod introduces realistic structural integrity requirements and turns explosions into dynamic physics simulations where blocks fly through the air.
 
-Note also that the patches are built against "un-renamed" MCP source code (aka
-SRG Names) - this means that you will not be able to read them directly against
-normal code.
+> **Note:** This is an unofficial port maintained for newer Minecraft versions. All original code and foundations belong to the original author.
 
-Setup Process:
-==============================
+---
 
-Step 1: Open your command-line and browse to the folder where you extracted the zip file.
+## 🚀 Features & 1.20.1 Modernization
 
-Step 2: You're left with a choice.
-If you prefer to use Eclipse:
-1. Run the following command: `./gradlew genEclipseRuns`
-2. Open Eclipse, Import > Existing Gradle Project > Select Folder 
-   or run `gradlew eclipse` to generate the project.
+* **Native 1.20.1 Support:** Fully updated and rewritten for Forge 1.20.1.
+* **Unified Library:** Integrated the internal `SKDS-Core` / `SKRL` library directly into the main mod directory—no secondary dependency files required.
+* **Hanging Block Physics:** Added support for hanging blocks like lanterns or stalactites.
+* **Thermal Explosion Dynamics:** Explosions now realistically ignite and spread fire across blasted terrain and flying debris.
+* **Refined Explosion Logic:** Tweaked the block-replacement and trajectory calculations for cleaner physics performance.
+* **Modern World Height & Blocks:** Full support for the expanded world generation limits ($Y = -64$ to $Y = 320$) and all new block types introduced through 1.20.1.
 
-If you prefer to use IntelliJ:
-1. Open IDEA, and import project.
-2. Select your build.gradle file and have it import.
-3. Run the following command: `./gradlew genIntellijRuns`
-4. Refresh the Gradle Project in IDEA if required.
+---
 
-If at any point you are missing libraries in your IDE, or you've run into problems you can 
-run `gradlew --refresh-dependencies` to refresh the local cache. `gradlew clean` to reset everything 
-(this does not affect your code) and then start the process again.
+## 📜 Credits & Acknowledgments
 
-Mapping Names:
-=============================
-By default, the MDK is configured to use the official mapping names from Mojang for methods and fields 
-in the Minecraft codebase. These names are covered by a specific license. All modders should be aware of this
-license, if you do not agree with it you can change your mapping names to other crowdsourced names in your 
-build.gradle. For the latest license text, refer to the mapping file itself, or the reference copy here:
-https://github.com/MinecraftForge/MCPConfig/blob/master/Mojang.md
+This project is built upon the foundation created by **Sasai-Kudasai-BM**.
 
-Additional Resources: 
-=========================
-Community Documentation: https://docs.minecraftforge.net/en/1.20.1/gettingstarted/
-LexManos' Install Video: https://youtu.be/8VEdtQLuLO0
-Forge Forums: https://forums.minecraftforge.net/
-Forge Discord: https://discord.minecraftforge.net/
+* **Original Mod:** [Sasai-Kudasai-BM / Block-Physics-Overhaul](https://github.com/Sasai-Kudasai-BM/Block-Physics-Overhaul)
+* **Original Library:** [Sasai-Kudasai-BM / SKDS-Core](https://github.com/Sasai-Kudasai-BM/SKDS-Core)
+
+### Takedown Policy
+
+This project is free, open-source, and strictly non-monetized. If the original author requests this repository to be transferred or taken down, it will be done immediately.
+
