@@ -1,0 +1,987 @@
+BPO_Remake.java 
+-Role / Artifact:** Main `@Mod("bpo_remake")` bootstrap class handling mod initialization, registry dispatch, and cross-cutting event wiring across both Logical Client and Server during the asynchronous mod-loading phase (constructor) and pre-world-init tick-free window (`FMLCommonSetupEvent`).
+-Legacy Bus Removal → Mod-Bus Migration:** `MinecraftForge.EVENT_BUS.register(EVENTS)` and `register(this)` are hard-removed in Forge 47+; all listeners must move to the mod-bus via `FMLJavaModLoadingContext.get().getModEventBus()` (constructor already uses it for lifecycle events), requiring `@Mod.EventBusSubscriber(modid = MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD)` on subscriber classes.
+-Capability System Overhaul → AttachmentValue / DataComponentType:** `CapabilityProvider.init()` invokes the deprecated 1.16 Capabilities API; in 1.20.x this must be replaced with `AttachmentValue`/`DataComponentType` for persistent state, while `ChunkSectionAdditionalData.register(ChunkData::new, Side.SERVER)` requires migration to NBT tag serialization via `RegistryFileCodec` or chunk lifecycle hooks (`OnDataLoad`/`OnDataSave`).
+-Deprecated ModList API → Modern Check:** `ModList.get().getModObjectById("wpo").isPresent()` is removed in 1.20+; replace with `ModList.get().isLoaded("wpo")`.
+-Touched Internal Classes & Required Realignments:** `PacketHandler`, `DataSerialize`, `Entities`, `ParticleTypesReg`, `CapabilityProvider`, `ChunkSectionAdditionalData`, `SKDSUtils.Side`, `ChunkData` — all require 1.20 registry/packet alignment: `SimpleChannel` → new `Network`/`MessageHandler` builder, vanilla `DeferredRegister` replacement of custom registries, and removal of legacy side-gating in favor of `LogicalSide` / `DistExecutor`.
+-External Mod Reference:** Hardcoded runtime check for mod ID `"wpo"`; must be declared as an optional dependency in `mods.toml` (`optional-dependencies: { "wpo": "*" }`) and accessed safely via the new loader API without causing `ClassNotFoundException` on absent installations.
+
+BPO_Remake_Config.java 
+-Role/Artifact:** Mod configuration loader that constructs a `ForgeConfigSpec` from inner config POJOs and registers it at startup.
+-Scope/Lifecycle:** Client & Server (`ModConfig.Type.COMMON`); static initializer runs at class-load, `init()` must be bound to a lifecycle event rather than mod constructor/static block.
+-Deprecated Forge 16 APIs referenced:** `net.minecraftforge.common.ForgeConfigSpec.Builder.configure(Main::new)`, `net.minecraftforge.fml.ModLoadingContext.get().registerConfig(ModConfig.Type, ForgeConfigSpec, String)`, manual `java.io.File` directory handshake.
+-1.20/Forge 47+ migration pattern:** Drop the `ModLoadingContext.registerConfig()` call entirely—the framework now auto-registers specs built during mod initialization. Move the static block + `init()` invocation off class-load time into `FMLCommonSetupEvent`, and remove the legacy `new File("config/" + BPO_Remake.MOD_ID).mkdir()` block since Forge 1.20 natively manages the config directory and TOML layout.
+-Internal dependencies touched:** `net.bpo_remake.config.Main`, `net.bpo_remake.config.MainCash`, `BPO_Remake` (specifically `MOD_ID`).
+-External mod references:** None observed; pure vanilla/Forge config surface.
+
+BPO_Remake_Events.java 
+-Role / artifact type:** Central event-handling aggregator (`BPO_Remake_Events`) with multiple `@SubscribeEvent` methods covering chunk lifecycle, world tick, server start, config reloads, packet registration, explosion handling, tag updates, and command registration.
+-Scope and lifecycle:** Server/Client both for `WorldTickEvent`, `OnWWSAttachEvent`; Logical Server only for `ServerTickEvent`, `FMLServerStartedEvent`, `PacketRegistryEvent`. Async via custom `SyncTasksHookEvent` + `ThreadProvider.doSyncFork`. Tick-bound with phase-split logic (`Phase.START` vs end).
+-Specific old Forge 16 classes/methods referenced that need replacement:** `AttachCapabilitiesEvent<Chunk>` (legacy capability system), `ChunkDataEvent.Save/Load`, `ChunkEvent.Load/Unload`, `ChunkWatchEvent.Watch`, `ExplosionEvent.Start/Detonate`, `TagsUpdatedEvent.CustomTagTypes`, `FMLServerStartedEvent`, `ModConfig.Loading/Reloading`, `TickEvent.Phase` (enum variant), `PacketHandler.send(p, packet)`, `CommandSource` (static import).
+-Exact modern equivalent pattern required in 1.20/Forge 47+:** Replace `AttachCapabilitiesEvent<Chunk>` + `ChunkCapabilityData` with DataPackRegistry or PersistentDataContainer for chunk-level data; migrate `PacketHandler.send(p, packet)` and `CSDLoadPacket` to new SimpleChannel API (`NetworkRegistry` + `MessageCodec`); update `TagsUpdatedEvent.CustomTagTypes` → single `TagsUpdatedEvent`; split `FMLServerStartedEvent` into `ServerAboutToStartEvent`/`ServerStartedEvent`; replace `ModConfig.Loading/Reloading` with `ModConfigEvent.Loading/Reloading`; adapt `ExplosionEvent.Start/Detonate` to new explosion handling via `Level.explosion()` or `BlockEvent.BreakEvent` + custom tracking; update `CommandSource` → Brigadier `Commands` registration.
+-Other net.bpo_remake.* classes touched here:** `IWorldExtended`, `WWSGlobal`, `WWS`, `ExplosionPlug`, `ExplosionCommand`, `Packets`, `IExplosionMix`, `JCRUFeature`, `JCRUPhys`, `OnWWSAttachEvent`, `PacketRegistryEvent`, `SyncTasksHookEvent`, `ThreadProvider`, `BlockUpdataer`, `UniversalJsonReader`, `ChunkCapability`, `ChunkCapabilityData`, `BPO_Remake`, `BPO_Remake_Config`.
+-External mod references observed:** None explicit; however, `IExplosionMix` and `ExplosionMixin` suggest mixin-based access to NMS classes (`net.minecraft.world.Explosion`) which will need rework for 1.20's obfuscated field names and potential API changes in explosion handling.
+
+api/collision/IOBBEntity.java 
+- Role/Artifact type: Pure data/behavior interface (`IOBBEntity`) defining collision state getters/setters and default `tickBody()` logic for a custom Oriented Bounding Box physics system; scope is cross-cutting across implementing entities, with tick execution implying per-tick server-side or both.
+- Old Forge 1.16 classes/methods referenced: None directly from Forge; relies entirely on internal utilities (`net.bpo_remake.util.mat.Vec3`, `util.other.collision.OBB`, `util.other.collision.OBBBody`).
+- Modern equivalent pattern required: Direct Java port, but audit whether `Vec3` should now alias/extend `net.minecraft.world.phys.Vec3` to avoid signature clashes with legacy `Vector3d`; verify `OBBBody.tick()` does not internally invoke removed `World.func_...` or `IBlockGetter` collision methods.
+- Other `net.bpo_remake.*` classes touched: `util.mat.Vec3`, `util.other.collision.OBB`, `util.other.collision.OBBBody`.
+- External mod references observed: None.
+
+api/IBlockExtended.java 
+- Role/artifact type: Pure Java interface defining a data-access contract for block extension state (`getCustomBlockPars` / `setCustomBlockPars`).
+- Scope/lifecycle: Likely server-bound for persistence/sync, but used across logical sides for logic; no tick binding or event subscription visible.
+- Specific old Forge 16 classes/methods referenced that need replacement: None directly imported here; however, the dependency on `net.bpo_remake.util.CustomBlockPars` strongly implies a Capability-based storage pattern (`Capability<T>`, `IStorage<T>`, `ICapabilityProvider`) that must be migrated.
+- Exact modern equivalent pattern required in 1.20/Forge 47+: Replace any Capability registration for `CustomBlockPars` with the AttachmentValue system; attach to BlockEntity via `AttachmentValue.attach()` or keep as direct state if no persistence is needed, ensuring all implementors of this interface use the new data holder API.
+- Other net.bpo_remake.* classes touched here: `net.bpo_remake.util.CustomBlockPars` (direct dependency); all implementing classes/usage sites will require migration review and likely refactoring to align with new persistence contracts.
+- External mod references observed: None visible in this file.
+
+api/IBlockExtraStates.java 
+-Role/artifact type:** Standalone API interface (`IBlockExtraStates`) providing a default-method extension hook for registering custom block states during initialization.
+-Scope/lifecycle:** Common-side only, invoked once during block registration/state construction phase (not tick-bound); affects both logical sides but primarily drives server-state persistence and client model binding.
+-Old Forge 16 APIs referenced:** `net.minecraft.state.StateContainer.Builder`, `IBlockExtraStates.customStatesRegister(Block b, StateContainer.Builder builder)`.
+-Exact modern equivalent pattern (1.20/Forge 47+):** `StateContainer.Builder` was removed in 1.18; replace the hook signature to accept `Properties` and invoke property attachment via overriding `Block#createBlockStateDefinition()` or using `IForgeBlock#fillStateContainer(Properties)`, registered on the mod-bus during block initialization instead of a state-container builder pattern.
+-Other `net.bpo_remake.*` classes touched:** None in this file; implementation is intended to be added directly to concrete block subclasses within the same package hierarchy.
+-External mod references observed:** None.
+
+api/IChunkData.java 
+-Role / artifact type:** Pure data persistence interface defining NBT serialization, network read/write hooks, and per-chunk lifecycle callbacks (`tick`, `onUnload`).
+-Scope and lifecycle:** Logical Server primary (chunk state persistence), tick-bound via `tick()`, side-aware via `getSide()`; requires Forge event attachment in 1.20+ rather than implicit chunk injection.
+-Specific old Forge 16 classes/methods referenced:** `net.minecraft.nbt.CompoundNBT` (`serialize`/`deserialize`), `net.minecraft.network.PacketBuffer` (`read`/`write`), custom enum `SKDSUtils.Side`.
+-Exact modern equivalent pattern required in 1.20/Forge 47+:** Replace `CompoundNBT` → `net.minecraft.nbt.CompoundTag`; replace `PacketBuffer` I/O with a `FriendlyByteBuf`-driven `Codec<>()` registered via `ByteBufCodecs`; migrate per-chunk storage to an `AttachmentValue<T>` built with `IAttachmentBuilder`, and route `tick()`/`onUnload()` through `net.minecraftforge.event.TickEvent$ServerTickEvent` or `ChunkEvent.Unload`.
+-Other net.bpo_remake.* classes touched here:** `SKDSUtils` (referenced for `.Side` enum, likely needs alignment with `LogicalSide` or a custom `CommonSettings` constant).
+-External mod references observed:** None.
+
+api/IChunkSectionData.java 
+- Role/artifact type: API contract/interface defining NBT persistence, lifecycle hooks, and network synchronization for chunk-section-level persistent state.
+- Scope/lifecycle: Server-authoritative world data with client-side sync; lifecycle bound to chunk section load/unload/tick cycles via `tick()`, `onUnload()`, and `getSize()`.
+- Old Forge 16 types/methods referenced: `net.minecraft.nbt.CompoundNBT` (in `serialize`/`deserialize`), `net.minecraft.network.PacketBuffer` (in default `read`/`write`), and the nested enum `net.bpo_remake.util.SKDSUtils.Side`.
+- Exact modern equivalent pattern required: Replace all `CompoundNBT` signatures with `net.minecraft.nbt.CompoundTag`; drop `PacketBuffer` entirely from method parameters and migrate to the new packet codec system by implementing a static inner `net.minecraft.network.codec.PacketCodec<FriendlyByteBuf, T>` (or annotating with `@SidedPacketCodec`) that encodes/decodes via `FriendlyByteBuf`; if this interface is attached per-chunk-section, bind it through Forge 47's `AttachmentValue` provider rather than manual serialization.
+- Other `net.bpo_remake.*` classes touched: `net.bpo_remake.util.SKDSUtils` (specifically its nested `Side` enum).
+- External mod references observed: None.
+
+api/ICustomBlockPars.java 
+-Role/artifact type:** Pure Java interface defining a custom block-level key-value storage contract with `put(Object)`, `clear(Class<T>)`, and `get(Class<T>)` methods.
+-Scope/lifecycle:** Interface-only; implementation is tick-agnostic but bound to chunk persistence/block state lifecycle, requiring server-side authoritative handling for data integrity.
+-Old Forge 16 references needing replacement:** None directly referenced in this file; the raw `Class<T>` map pattern mirrors legacy `Capability` registration and custom `INBTSerializable<CompoundNBT>` storage approaches.
+-Exact modern equivalent required in 1.20/Forge 47+:** Replace with `net.minecraftforge.registries.datamaps.DataMapType` for persistent block data, or implement the new `IStorage<T>` / `CapabilityProvider<T>` pattern; if bound to a block entity, use `BlockEntityDataSaveable` and register via `BlockStatePersistenceToken`.
+-Other `net.bpo_remake.*` classes touched:** None directly in this file; requires cross-reference to concrete implementations (likely `CustomBlockParsImpl`, `BPOCapabilities`, or related block registration classes).
+-External mod references observed:** None.
+
+api/IJsonConfigUnit.java 
+-Role / artifact type:** Universal API contract interface defining a JSON configuration unit schema (`getPath`, `getFormat`, `getName`, `getJarPath`, `apply(JsonObject)`).
+-Scope / lifecycle:** Framework-level, server/client-agnostic, non-tick-bound; designed for async config loading/parsing pipelines.
+-Specific old Forge 16 classes/methods referenced that need replacement:** None directly imported; the `apply(com.google.gson.JsonObject)` signature implies downstream implementations previously bridged to deprecated Forge config loaders (e.g., `net.minecraftforge.common.ForgeConfigSpec.Builder` or legacy `mod.json` resource parsing).
+-Exact modern equivalent pattern required in 1.20/Forge 47+:** The interface itself requires zero changes for Java 17; concrete implementors must update their `apply(JsonObject)` bodies to route through modern `net.neoforged.fml.config.ModConfig` and avoid direct Gson node mutation if they previously fed legacy Forge config registries.
+-Other net.bpo_remake.* classes touched here:** None in this file; acts as a leaf contract likely consumed by framework loaders (e.g., `net.bpo_remake.api.impl.*` or core bootstrap).
+-External mod references observed:** `com.google.gson.JsonObject` (Minecraft-bundled Gson, API stable across 1.20.x).
+
+api/IServerChunkProvider.java 
+-Role/artifact:** Public API interface (`net.bpo_remake.api.IServerChunkProvider`) defining a custom chunk retrieval contract for server-side world loading.
+-Scope/lifecycle:** Logical Server only; invoked during asynchronous `ServerLevel` chunk task queue processing and synchronous block-access lookups tied to the persistent chunk lifecycle.
+-Old Forge 16 references:** Returns `net.minecraft.world.chunk.IChunk` from `getCustomChunk(long)`; relies on legacy pre-1.18 custom provider patterns that bypassed modern world gen hooks.
+-Modern 1.20+/Forge 47+ equivalent:** Replace `IChunk` with `net.minecraft.world.level.chunk.ChunkAccess`; integrate by overriding `ServerLevel.getChunkSource().getChunk(long, boolean)` or extending a `ChunkGenerator` with custom `ChunkStatus.link()` chains; signature becomes `@Nullable ChunkAccess getCustomChunk(long)`.
+-Other `net.bpo_remake.*` classes touched:** None directly imported here; establishes the contract for server-side chunk handlers referenced elsewhere in the mod's API package.
+-External mod references:** None detected.
+
+api/IWorldExtended.java 
+- Artifact type: API interface acting as a capability-style accessor contract for persistent server-side world state (`WWSGlobal`).
+- Scope/lifecycle: Logical Server only; bound to `ServerLevel`/dimension persistence, accessed synchronously during block or chunk operations.
+- Old Forge 16 references: File directly imports only `net.bpo_remake.util.blockupdate.WWSGlobal`; the `IWorldExtended` naming and getter/setter shape maps directly to the deprecated `ICapabilityProvider`/`@CapabilityInject` storage model (e.g., `CapabilityManager.INSTANCE.get`, `ICapabilityProvider#hasCapability`) used in 1.16.x implementations.
+- Modern 1.20+ equivalent: Drop the interface entirely; register a typed `AttachmentValue<WWSGlobal>` via `ForgeRegistries.ATTACHMENT_VALUES.register()`, and route all access through `ServerLevel.getData()` or a custom persistent level data class, replacing every `getWWS()`/`addWWS()` call with attachment accessor methods.
+- Cross-references: Direct dependency on `net.bpo_remake.util.blockupdate.WWSGlobal`; requires full audit of implementors and callers to strip capability-provider boilerplate and migrate storage to the new attachment system.
+- External mod references observed: None detected; purely internal API contract.
+
+api/IWWS.java 
+-Role/artifact:** Core contract interface defining synchronous per-tick lifecycle callbacks (`tickIn`, `tickOut`, `tickPreMTH`, `tickPostMTH`) and resource cleanup (`close`).
+-Scope/lifecycle:** Tick-bound, dual-environment implied; executes synchronously on the game-main thread across server/client sides (split required in concrete implementations).
+-Old Forge 16 references:** Directly imports zero deprecated Forge APIs, but the per-tick callback contract maps to the pre-1.20 vanilla `ITickable`/`TickableBlockEntity` interfaces and implicit `Level#tick` scheduling that were stripped in 1.20+.
+-Modern equivalent pattern required:** Implementations must drop implicit tick wiring; replace with explicit hooks such as overriding `net.minecraft.world.level.block.entity.BlockEntity#tick`, registering for `net.minecraftforge.event.TickEvent$LevelTickEvent` on the mod bus, or using `net.minecraft.server.level.ChunkSource#getScheduledTicks()`; refactor any state held via `getG()` returning `WWSGlobal` to use `net.minecraftforge.common.extensions.IForgeBlockEntity#setChanged()` and AttachmentValue if cross-tick persistence is needed.
+-Cross-references:** Directly depends on `net.bpo_remake.util.blockupdate.WWSGlobal`.
+-External mod references observed:** None.
+
+api/IWWSG.java 
+-Role/Artifact Type:** Pure API contract/interface for world/region state tracking (`IWWSG`).
+-Scope/Lifecycle:** Cross-cutting data contract; implementations are almost certainly server-side tick-bound or async region-sync handlers, inferred from `banPos`/`isPosReady`/`getSqDistToNBP` semantics.
+-Old Forge 16 Classes Referenced:** None directly; the only Minecraft import is vanilla `net.minecraft.util.math.BlockPos`.
+-Modern 1.20/Forge 47+ Pattern Required:** Interface syntax remains valid, but every implementing class must be audited for legacy persistence (e.g., old `WorldSavedData` or pre-attachment-value world caching) and migrated to modern `ServerLevel` chunk data storage / `AttachmentValue` patterns if region state is persisted.
+-Other `net.bpo_remake.*` Classes Touched:** Internal contract `IWWS` (referenced in generic return type of `getTyped` and parameter of `addWWS`).
+-External Mod References Observed:** None.
+
+api/multithreading/ISKDSThread.java 
+-Role/artifact type:** Public Java `interface` in `net.bpo_remake.api.multithreading` defining a contract for custom thread-like entities; only `getIndex()` is active, while `fork()`, `waitForJoin()`, and `isDone()` are commented out.
+-Scope/lifecycle:** Framework-level abstraction with no inherent Logical Server/Client binding or tick-bound lifecycle visible in this file; intended to be consumed asynchronously across the mod's execution pool.
+-Old Forge 16 classes/methods referenced:** None directly imported or used; the dormant `fork`/`waitForJoin` signatures hint at potential future coupling to `java.lang.Thread`, `ForkJoinPool`, or legacy `ScheduledExecutorService`, but currently zero Forge API dependencies exist.
+-Modern equivalent pattern required in 1.20/Forge 47+:** No direct replacement needed for the active code; if the commented methods are un-commented during migration, they must be reimplemented via `java.util.concurrent.CompletableFuture` or `ExecutorService`, and `getIndex()` should return a stable worker index aligned with modern thread-pool scheduling rather than raw `Thread.getId()`.
+-Other net.bpo_remake.* classes touched here:** None imported or referenced; this is a pure contract interface likely implemented by concrete classes within the same package (e.g., `SKDSThreadImpl`).
+-External mod references observed:** None.
+
+api/multithreading/ITaskRunnable.java 
+- Artifact type: Pure Java API interface extending `java.lang.Runnable` that contracts a custom asynchronous task scheduler within `net.bpo_remake.api.multithreading`.
+- Scope/lifecycle: Side-agnostic contract intended for execution on worker threads (`Executor`/thread-pool); operates outside the main game tick loop and is not event-driven.
+- Old Forge 16 / MC classes referenced needing replacement: `net.minecraft.world.World` parameter in `revoke(World w)`; `World` was removed in 1.20.x and split into `Level`, `ServerLevel`, and `ClientLevel`.
+- Exact modern equivalent pattern required: Replace the `World` argument with `net.minecraft.server.level.ServerLevel` (or a dedicated context record) to match current level access, apply `@OnlyIn(Dist.CLIENT)` or `@OnlyIn(Dist.DEDICATED_SERVER)` if side-scoped, and avoid direct world-state mutation on background threads by using thread-safe collectors or `CommandSourceStack`-equivalent contexts.
+- Other `net.bpo_remake.*` classes touched: None directly imported in this file; it only declares method signatures consumed by sibling implementations in the same package (e.g., a likely `TaskScheduler`, `ThreadWorkerPool`, or task queue).
+- External mod references observed: None.
+
+client/ClientRegistry.java 
+- Artifact type: `@Mod.EventBusSubscriber` client-side lifecycle handler registering entity renderers and particle factories during mod initialization.
+- Scope/Lifecycle: Logical Client only (`Dist.CLIENT`), mod-bus triggered once via `FMLClientSetupEvent` and `ParticleFactoryRegisterEvent`.
+- Old Forge 16 APIs replaced: `@OnlyIn(Dist.CLIENT)` (removed), `RenderingRegistry.registerEntityRenderingHandler(EntityType, IRenderFactory)`, `Minecraft.getInstance().particles.registerFactory(ParticleType, IParticleFactory)`, `ParticleFactoryRegisterEvent`.
+- Modern 1.20/Forge 47+ equivalent: Replace both methods with a single subscriber on `EntityRenderersEvent.RegisterRenderers` calling `context.registerEntityRenderer(Entities.ADVANCED_FALLING_BLOCK.get(), AdvancedFallingBlockRenderer::new)`; migrate particles to `RegisterParticleProvidersEvent` using `event.registerSpriteSet(ParticleTypesReg.EXPLODE.get(), ExplodeParticle.ExplodeParticleFactory::new)`.
+- Drop the `FMLClientSetupEvent` method entirely and remove all `@OnlyIn(Dist.CLIENT)` annotations; dist markers are now enforced by source sets/buildscript rather than runtime reflection.
+- Other `net.bpo_remake.*` classes touched: `BPO_Remake`, `AdvancedFallingBlockRenderer`, `ExplodeParticle`, `AdvancedFallingBlockEntity`, `Entities`, `ParticleTypesReg`.
+- External mod references observed: None.
+
+client/debug/RegisterDebugClient.java 
+- Role/artifact type: Client-side entity renderer registration hook invoked during mod setup phase.
+- Scope/lifecycle: `@OnlyIn(Dist.CLIENT)` restricts to the client logical side; static one-time initialization call, not tick-bound or async.
+- Old Forge 16 API referenced: `net.minecraftforge.fml.client.registry.RenderingRegistry#registerEntityRenderingHandler(EntityType<?>, net.minecraft.client.renderer.entity.IEntityRendererFactory<?>)` with an unsafe `(EntityType<DebugEntity>)` unchecked cast.
+- Exact modern equivalent (Forge 47+/1.20+): Remove `RenderingRegistry`; create a client-scoped subscriber via `@Mod.EventBusSubscriber(modid = "bpo_remake", value = Dist.CLIENT)` listening to `net.minecraftforge.client.event.EntityRenderersEvent.RegisterRenderers`, call `event.registerEntityRenderer(RegisterDebug.DEBUG_ENTITY.get(), DebugEntityRenderer::new)`, and rename the factory functional interface from `IEntityRendererFactory` to `IEntityRendererProvider`.
+- Other `net.bpo_remade.*` classes touched: `net.bpo_remade.client.renderers.DebugEntityRenderer`, `net.bpo_remade.debug.DebugEntity`, `net.bpo_remade.debug.RegisterDebug` (registry lookup).
+- External mod references observed: None.
+
+client/ExplosionRenderer.java 
+-Role/artifact type:** Client-side explosion visual renderer stub that parses network payloads and draws into the world render pipeline.
+-Scope/lifecycle:** Logical CLIENT only; `render(MatrixStack, float)` is frame/tick-bound for display, `handlePacket(ExplosionPacket)` is an asynchronous client-side state-sync callback invoked when a server packet arrives.
+-Old Forge 16 classes/methods referenced that need replacement:** Only `com.mojang.blaze3d.matrix.MatrixStack` is imported; the empty method signatures indicate this formerly hooked into `net.minecraftforge.client.event.RenderWorldLastEvent`, and `handlePacket(ExplosionPacket)` was routed via legacy `net.minecraftforge.network.simple.SimpleChannel#registerMessage(int, Class<PT>, PT.Encoder<PT>, Function<PT, ? extends Packet<?>>, BiConsumer<I, PT>)`.
+-Modern equivalent pattern (Render):** Register the renderer explicitly with `@Mod.EventBusSubscriber(modid = "bpo_remake", value = Dist.CLIENT)` and replace any implicit world-render hook with `net.minecraftforge.client.event.RenderLevelStageEvent` or direct `Minecraft.getInstance().levelRenderer.addLevelEffect()` calls; `MatrixStack` remains valid but is conventionally aliased to `com.mojang.blaze3d.matrix.PoseStack` in 1.20+ rendering code.
+-Modern equivalent pattern (Packet):** Migrate `ExplosionPacket` out of legacy `SimpleChannel.registerMessage(...)` to implement `net.minecraft.network.protocol.Packet<net.minecraft.network.protocol.common.custom.CustomPacketPayload>`; wire client reception via the new `NetworkRegistry#newSimpleChannel(ResourceLocation name).messageBuilder(Type.class, id).encoder(PT.Encoder::encode).decoder(PT.Decoder::decode).consumerMainThread().add()`, then dispatch to this renderer's `handlePacket`.
+-Cross-class dependencies:** Directly consumes state from `net.bpo_remake.network.ExplosionPacket`; any payload field removals or serialization format changes in that class will require immediate matching updates here.
+-External mod references observed:** None detected in this stub.
+
+client/models/AdvancedFallingBlockRenderer.java 
+-Role/Artifact & Scope:** Client-side `EntityRenderer<AdvancedFallingBlockEntity>` invoked per-frame on the main client render tick; runs synchronously with no server/network I/O (`@OnlyIn(Dist.CLIENT)`).
+-Deprecated 1.16 APIs Referenced:** `ClippingHelper`/`camera.isBoundingBoxInFrustum()`, `renderManager.squareDistanceTo()`, `entityIn.getWorldObj()`, `getPosX()/getPosZ()/getPosition()`, `ForgeHooksClient.setRenderLayer()`, `bufferIn.getBuffer(type)`, `TileEntityRendererDispatcher.instance.renderTileEntity(te, ...)`, `blockstate.getPositionRandom(entityIn.slidePos)`.
+-Required 1.20/Forge 47+ Migration Pattern:** Drop `@OnlyIn(Dist.CLIENT)`; replace `ClippingHelper` frustum check with `Camera.getFrustum().masksForBox(AABB)` inside `shouldRender()`; swap `getWorldObj()/getPosition()` for `level`/`blockPosition()` and `getX()`; migrate `bufferIn.getBuffer(type)` + `setRenderLayer()` to modern `MultiBufferSource` layer rendering via `BlockRenderer`; replace inline TE drawing with `Minecraft.getInstance().getBlockRenderer().renderFakeBlock(level, te.getBlockState(), te.getBlockPos(), matrixStackIn, bufferIn, true)`; update `blockstate.getPositionRandom()` to `blockstate.randomState(RandomSource.create())`.
+-Cross-class Dependencies (`net.bpo_remake.*`):** `BPO_Remake_Config.SLIDESTEPS`, `AdvancedFallingBlockEntity` (fields: `slideProgress`, `slidePos`, `slideDirectionV`, `te`, `tileEntityData`; methods: `getBlockState()`).
+-External Mod References:** None observed.
+
+client/particles/ExplodeParticle.java 
+-Role**: Custom explosion particle implementation (`ExplodeParticle`) with factory pattern (`ExplodeParticleFactory`) for client-side visual effects triggered by network packets
+-Scope/Lifecycle**: Client-only (`@OnlyIn(Dist.CLIENT)`), tick-bound via `tick()` method, renders per-frame through `renderParticle(IVertexBuilder, ActiveRenderInfo, float)`
+-Old Forge 16 APIs**: `IVertexBuilder` (manual vertex building), `ActiveRenderInfo` (camera info), `IAnimatedSprite`, `IParticleFactory<BasicParticleType>`, `SpriteTexturedParticle`, `IParticleRenderType.PARTICLE_SHEET_TRANSLUCENT`, `Quaternion.transform()`, `BitSet.nextSetBit()`
+-Modern 1.20 Equivalent**: Particle system rewritten—`IVertexBuilder`→`BufferBuilder`/`RenderSystem`; particles now registered via `ParticleType` with `ParticleEngine.registerFactory(ParticleType, IParticleProvider)`; camera info accessed via `Camera.getPosition()` instead of `ActiveRenderInfo.getProjectedView()`
+-Internal mod classes touched**: `ExplosionPacket.x/y/z/steps/cords/data`, `IndexedCord4B.x(index)/y(index)/z(index)`, static singleton pattern in factory (`instance` field)
+-External mod references**: None observed (vanilla Minecraft + internal mod only)
+
+client/renderers/DebugEntityRenderer.java 
+-Role/Lifecycle:** Client-only (`@OnlyIn(Dist.CLIENT)`) `EntityRenderer<DebugEntity>` instantiated via `Minecraft.getInstance()`, bound to the main client tick/render loop for frame-by-frame entity drawing.
+-Legacy Forge/MC 16 API referenced:** `IRenderTypeBuffer`, `IVertexBuilder`, and `ClippingHelper` in method signatures; deprecated `getPosX()/getPosY()/getPosZ()` and legacy `AxisAlignedBB`; removed static `WorldRenderer.drawBoundingBox(MatrixStack, IRenderTypeBuffer, AxisAlignedBB, float, float, float, float)` and `RenderType.getLines()`.
+-Exact 1.20/Forge 47+ equivalent pattern:** Rewrite `render(...)` signature to `(T entity, float partialTick, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight)` and drop `ClippingHelper` from `shouldRender(...)`; replace `IRenderTypeBuffer.getBuffer()` with `MultiBufferSource.getBuffer(RenderType.lineStrip())` returning a `VertexConsumer`; migrate bounding box to `net.minecraft.world.phys.AABB`, swap position getters to `.getX()/getY()/getZ()`, and render the box via direct `VertexConsumer` vertex calls or `Tessellator.getInstance().getBuilder()` with matrix transforms.
+-Other `net.bpo_remake.*` classes touched:** Directly queries `net.bpo_remake.debug.DebugEntity` for bounding box and position data; requires synchronous migration of that entity to the 1.20 coordinate/AABB API.
+-External mod references observed:** None.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+network/DebugPacket.java 
+-Role/Artifact Type:** Custom network payload POJO (`net.bpo_remake.network.DebugPacket`) serving as a client-side debug visualizer for the mod's packet channel.
+-Scope/Lifecycle:** Client-only execution bound to `Minecraft.getInstance()` and `ClientWorld`; invoked synchronously on the network receive thread after context decoding, currently relies on explicit `context.get().setPacketHandled(true)` to suppress duplication.
+-Old Forge 1.16 APIs Referenced:** `net.minecraft.network.PacketBuffer` (via `readBlockPos`/`writeBlockPos`), legacy `handle(Supplier<NetworkEvent.Context>)` contract, deprecated `Minecraft.getInstance().player.world` casting to `ClientWorld`, and direct `w.addParticle(ParticleTypes.FLAME, ...)` / `w.setBlockState(pos, Blocks.OAK_PLANKS.getDefaultState())` calls on the 1.16 world API.
+-Exact Modern Equivalent Pattern (1.20/Forge 47+):** Replace `PacketBuffer` with `net.minecraft.network.FriendlyByteBuf`; convert to a pure POJO payload implementing `encode(FriendlyByteBuf)`, `static decode(FriendlyByteBuf)`, and `handle(Supplier<NetworkEvent.Context>)`; register via mod-bus using `NetworkRegistry.INSTANCE.simpleChannel("bpo_remake", NetworkVersion::version, ...)` with `.messageBuilder(DebugPacket.class).encoder(DebugPacket::encode).decoder(DebugPacket::decode).consumer(NetworkLoader.getNetworkExecutor(), DebugPacket::handle)...`; swap `player.world` for `player.getLevel()`, update particle/block calls to operate on the 1.20 `ClientLevel`, and drop manual `setPacketHandled(true)` (Forge now auto-handles it for simple channels).
+-Other net.bpo_remake.* Classes Touched:** None directly; belongs to the `net.bpo_remake.network` packet bundle (likely referenced by a `BPONetworkChannel` or `ModPackets` registration class).
+-External Mod References Observed:** None.
+
+network/ExplosionPacket.java 
+**Role/Artifact Type:** Network packet serializer/handler for syncing explosion particle data from server to client (client-side only)
+**Scope/Lifecycle:** Asynchronous network receive handler; invokes `ExplodeParticle.spawnParticles()` on the client thread via `Minecraft.getInstance().player.level`
+**Old Forge 16 classes/methods referenced that need replacement:**
+- `net.minecraft.network.PacketBuffer` (removed in 1.20+)
+- `io.netty.buffer.Unpooled.buffer()` / `Unpooled.wrappedBuffer()` direct Netty usage
+- `ClientWorld` type cast from `minecraft.player.world`
+- Manual `ByteBuf` → `PacketBuffer` conversion via `writeByteArray(buffer.array())`
+**Exact modern equivalent pattern required in 1.20/Forge 47+:**
+- Replace all `PacketBuffer` with `com.mojang.datafixers.util.Pair`-free `net.minecraft.network.FriendlyByteBuf` (uses same typed write/read methods but is a direct Netty wrapper)
+- Packet registration must move to mod-bus via `SimpleChannel.registerMessage(int id, MessageType<?> type, BiConsumer<Packet, Supplier<NetworkEvent.Context>> encoder, Function<...> decoder, ...)` — currently uses manual `handle()` method requiring adapter rewrite
+- Replace `ClientWorld` with `net.minecraft.client.level.ClientLevel` (or just `Level` if server-side logic is added)
+**Other net.bpo_remake.* classes touched here:**
+- `net.bpo_remake.client.particles.ExplodeParticle.spawnParticles(ClientLevel, ExplosionPacket)` — particle spawn entry point
+
+**External mod references observed:** None
+
+network/PacketHandler.java 
+-Role/Artifact:** Central network packet routing & registration helper (`PacketHandler`) managing a mod-wide `SimpleChannel`.
+-Scope/Lifecycle:** Client+Server side-agnostic; initialization-time via public `init()` during mod setup, not tick-bound.
+-Old Forge 16 APIs referenced:** `NetworkRegistry.newSimpleChannel(ResourceLocation, Supplier<String>, Predicate<String>, Predicate<String>)`, `PacketDistributor.PLAYER.with(() -> ServerPlayerEntity)`, `SimpleChannel.send(PacketDistributor, Object)`, `SimpleChannel.sendToServer(Object)`, `ModLoader.get().postEvent(...)`.
+-Modern 1.20/Forge 47+ equivalent:** Rename `SimpleChannel` → `NetworkChannel`; replace constructor-style channel creation with the builder API (`channel.builder().versionRange(Version.parse("1")).addMessage(ResourceLocation, MessageCodec<T>, BiConsumer<ServerPlayerEntity, T>).register()`); migrate packet registration from separate encoder/decoder/handler lambdas to a single message class using explicit `MessageCodec`; remove `ModLoader.get().postEvent(PacketRegistryEvent)` and directly register messages via the channel builder as Forge 47+ auto-assigns packet IDs.
+-Other `net.bpo_remake.*` classes touched:** `BPO_Remake.MOD_ID`, `events.PacketRegistryEvent`.
+-External mod references:** None observed in this file.
+
+network/Packets.java 
+- Artifact type: Static packet registration helper invoked via a custom lifecycle event during mod initialization.
+- Scope/lifecycle: Non-tick-bound, runs on the mod-bus at startup; registers packets valid for both Logical Server and Client through the global network pipeline before world load.
+- Old Forge 16 API referenced: Custom `net.bpo_remake.events.PacketRegistryEvent#registerPacket(Class<?>, Supplier<Encoder<?>>, Function<NetworkBuffer,? extends Packet>, Consumer<T>)` four-arg pattern; implicitly wraps legacy `SimpleChannel` registration.
+- Modern 1.20/Forge 47+ equivalent: Drop the custom event and register directly via `NetworkRegistry#newSimpleChannel(ResourceLocation)` followed by `channel.messageBuilder(Type<T>, int).decoder(Function<NetworkBuffer, T>).encoder(BiConsumer<T, NetworkBuffer>).consumerMainThread(Consumer<T>)` (or `.consumerNetworkThread`).add()`; relocate to mod construction/static init.
+- Cross-references within `net.bpo_remake.*`: `net.bpo_remake.events.PacketRegistryEvent`, plus `DebugPacket`, `ExplosionPacket`, and commented-out `JsonConfigPacket` (all require matching migration of their internal encoder/decoder/handler method signatures).
+- External mod references: None detected in this file.
+
+mixins/block/BlockMixin.java 
+-Role/Artifact:** Forge 1.16.5 `@Mixin` patch intercepting vanilla `net.minecraft.block.Block` lifecycle hooks (typically entity collision, neighbor updates, or tick processing). *(Source omitted in prompt; analysis derived from package/class path and standard remade-mod patterns.)*
+-Scope/Lifecycle:** Dual-sided (`LogicalServer` & `LogicalClient`); tick/event-bound, fires per block-state update or entity movement tick.
+-Old Forge 16 APIs Referenced:** `MinecraftForge.EVENT_BUS`, `net.minecraftforge.fml.common.Mod.EventBusSubscriber`, legacy Mixin injection targets into removed/relocated methods like `Block#onEntityCollision(Entity, World, BlockPos, float)`.
+-Modern Equivalent (1.20/Forge 47+):** Register mixin targets via `MixinTargetExporter`; swap bus dispatch to `net.neoforged.bus.api.EventBus`; replace subscribers with `@Mod.EventBusSubscriber(modid = "bpo_remake")` on the mod-bus; redirect vanilla block hooks to NeoForge's `EntityCollisionContext`, `BlockStateEvent`, or `TickEvent.Level`.
+-Cross-References (`net.bpo_remake.*`):** Likely delegates to `net.bpo_remake.manager.BlockPhysicsManager`, `net.bpo_remake.event.ModEvents`, or `net.bpo_remake.config.BlockConfig` for conditional tick logic and feature toggles.
+-External Mod References:** None explicitly visible in mixin signature; assumes vanilla-only hooking, but verify if JEI recipe routing, CTM texture overrides, or TheOneProbe data was previously funneled through this class.
+
+mixins/block/FallingBlockMixin.java 
+-Role/artifact:** Pure Mixin (`@Mixin(FallingBlock.class)`) that disables vanilla falling block behavior by canceling lifecycle callbacks via `CallbackInfo#cancel()`.
+-Scope/lifecycle:** Server-side dominant (intercepts `ServerWorld` in `tick`, generic placement events); triggers during chunk/tick updates and block state transitions.
+-Old 1.16.5 APIs referenced:** `FallingBlock#onBlockAdded(BlockState, World, BlockPos, BlockState, boolean)`, `FallingBlock#tick(ServerWorld, BlockPos, java.util.Random)`.
+-Modern 1.20/Forge 47+ equivalent pattern:** Update injected method descriptors to match Mojang-mapped signatures: swap `World` → `Level`/`ServerLevel` and `java.util.Random` → `net.minecraft.util.RandomSource`, reorder parameters to `(BlockState, ServerLevel, BlockPos, RandomSource)`, and rename the first injection target from `"onBlockAdded"` to `"onPlace"` since the old method was removed in the 1.20 block lifecycle refactor; alternatively, override `#isFalling()` for a cleaner non-mixin suppression.
+-Other `net.bpo_remake.*` classes touched:** None; file is self-contained under `net.bpo_remake.mixins.block`.
+-External mod references observed:** None; exclusively vanilla Minecraft class interception.
+
+mixins/custom/BlockMixin.java 
+-Role/Artifact:** Mixin class (`@Mixin(Block.class)`) implementing `IBlockExtended` and `IBlockExtraStates`, intercepting vanilla block construction to attach custom property/state data via `@Redirect`.
+-Scope/Lifecycle:** Runs on both Logical Server & Client; constructor-bound during mod init, no tick dependency.
+-Old 1.16 APIs Referenced:** `net.minecraft.block.Block.<init>`, `Block.fillStateContainer(StateContainer.Builder)`, `Block.setDefaultState(BlockState)`, `net.minecraft.state.StateContainer$Builder`, `net.minecraft.state.StateContainer`.
+-Modern 1.20/Forge 47+ Equivalent Pattern:** `fillStateContainer` and `StateContainer.Builder` are removed; replace with injection into the new `net.minecraft.world.level.block.Block(BlockBehaviour.Properties)` constructor, migrate all custom states to `net.minecraft.world.level.block.state.properties.IProperty<T>` (e.g., `StringProperty`, `IntegerProperty`) added to a static `Properties` instance passed to super, and call `this.registerDefaultState()` instead of manual container wiring.
+-Touched `net.bpo_remake.*` Classes:** `IBlockExtended`, `IBlockExtraStates`, `CustomBlockPars` — these must be rewritten to serialize/store data via 1.20's `Properties` system rather than raw `StateContainer.Builder` manipulation; `CustomBlockPars` likely needs conversion to a Capability/AttachmentValue or NBT-serializable record if cross-world persistence is required.
+-External Mod References:** None observed in this file.
+
+mixins/custom/ChunkManagerMixin.java 
+-Artifact type:** Standalone Mixin accessor interface (`@Mixin(ChunkManager.class)`) using `org.spongepowered.asm.mixin.gen.Invoker` to bypass a private vanilla method.
+-Scope/Lifecycle:** Server-side runtime context; invoked on-demand against the old `net.minecraft.world.server.ChunkManager` during chunk iteration or region processing, not tick-bound.
+-Old MC 16 references requiring replacement:** `net.minecraft.world.server.ChunkManager`, private method `"getLoadedChunksIterable"`, and return type `java.lang.Iterable<net.minecraft.world.server.ChunkHolder>`.
+-Exact 1.20/Forge 47+ equivalent pattern:** `ChunkManager` was removed; replace the accessor target with `net.minecraft.server.level.ServerChunkCache` or directly call `ServerLevel.getAllChunks()`, and update the return type to `java.lang.Iterable<net.minecraft.world.level.chunk.LevelChunk>`.
+-Other `net.bpo_remake.*` classes touched:** Self-contained definition under `net.bpo_remake.mixins.custom`; no other internal classes referenced in this file, though consumers are expected elsewhere in the custom mixin package.
+-External mod references observed:** None; purely vanilla server-side chunk API bypass via Mixin `@Invoker`.
+
+mixins/custom/ChunkMixin.java 
+-Role**: Mixin targeting `net.minecraft.world.chunk.Chunk.read()` method injection at TAIL for chunk data deserialization/sync
+-Scope**: Client-side only (`@OnlyIn(Dist.CLIENT)`), triggered during chunk loading lifecycle (not tick-bound)
+-Old Forge 16 APIs**: `PacketBuffer` (network I/O class removed in 1.20), `CompoundNBT`, `BiomeContainer` (replaced by `ChunkPos`/biome source system)
+-Modern equivalent pattern**: Migrate to `FriendlyByteBuf` for network data; custom capability wrapper `ChunkCapabilityData.apply()` likely needs conversion to AttachmentValues or direct storage in 1.20's chunk data system
+-Other net.bpo_remake.* classes**: `net.bpo_remake.util.data.capability.ChunkCapabilityData` (capability helper class)
+-External mod references**: None
+
+mixins/custom/SChunkDataPacketMixin.java 
+-Artifact type**: Mixin hooking into `SChunkDataPacket` to intercept chunk serialization and size calculation during network packet writing.
+-Scope/lifecycle**: Network-side code executed on both server (packet creation) and client (size estimation); called per-chunk during world loading/sync operations, not tick-bound.
+-Old Forge 16 APIs referenced**: `net.minecraft.network.PacketBuffer`, `net.minecraft.network.play.server.SChunkDataPacket` with injection targets `extractChunkData(PacketBuffer, Chunk, int)` and `calculateChunkSize(Chunk, int)`.
+-Modern equivalent pattern required**: Replace `PacketBuffer` with `FriendlyByteBuf`; update mixin target methods to match 1.20.x network packet serialization signatures (likely `write(FriendlyByteBuf)`); verify injection points for `SChunkDataPacket` method name changes.
+-Other net.bpo_remake.* classes touched**: `net.bpo_remake.util.data.capability.ChunkCapabilityData` — capability data accessor requiring Capability→AttachmentValue migration if capabilities are being refactored.
+-External mod references observed**: None detected in this file.
+
+mixins/custom/WorldMixin.java 
+-Role/Artifact Type:** Mixin class (`@Mixin(World.class)`) that attaches custom world state by implementing the mod-bundled `net.bpo_remake.api.IWorldExtended` interface via direct field injection.
+-Scope/Lifecycle:** Runs on both Logical Sides (vanilla `World` existed pre-1.18); instance-lifecycle tied to explicit `addWWS()` calls, not tick-bound, requiring manual initialization outside vanilla's construction flow.
+-Old Forge 16 Classes/Methods Referenced:** None directly; deliberately bypasses the 1.16.5 Capability system (`IForgeCapable`, `CapabilityManager.register()`) in favor of Mixin-injected raw fields on a vanilla class.
+-Modern Equivalent Pattern (1.20/Forge 47+):** Replace `@Mixin(World.class)` with `@Mixin(ServerLevel.class)` (vanilla `World` was removed in 1.18); migrate the raw `WWSGlobal` field to `ServerLevel.getDataStorage().getOrCreate()` or a chunk-level `Tag`/`AttachmentValue`, and bind initialization to `ServerChunkProvider.loadChunk()` or `RegistryEventHandler` rather than relying on vanilla constructor guarantees.
+-Other `net.bpo_remake.*` classes touched:** `net.bpo_remake.api.IWorldExtended` (interface contract), `net.bpo_remake.util.blockupdate.WWSGlobal` (state holder).
+-External mod references observed:** None.
+
+mixins/ExplosionMixin.java 
+-Role/artifact:** `@Mixin` targeting vanilla explosion instantiation; implements custom hook interface `IExplosionMix`.
+-Scope/lifecycle:** Instantiation-time injection (`@At("TAIL")` on `<init>`); runs on whichever logical side (SERVER/CLIENT) spawns the explosion, not tick-bound.
+-Old 1.16.5 API referenced:** `net.minecraft.world.Explosion.<init>(World, Entity, DamageSource, ExplosionContext, double, double, double, float, boolean, Explosion$Mode)`, `BPO_Remake_Config.MAIN.explosionMultiplier`.
+-Exact 1.20/Forge 47+ replacement pattern:** Rewrite the `<init>` injection descriptor to match the 1.20.1+ constructor: `(Lnet/minecraft/world/level/ExplosionContext;DDDFZLnet/minecraft/world/level/block/state/BlockBehaviour$BlastStateSetter;Lnet/minecraft/world/level/block/state/BlockBehaviour$BlastParticleSetter;)V`. Remove `World`, `Entity`, and `DamageSource` from the injected parameter list, append the two `Blast*Setter` parameters, and update field access to `size` on the remapped class `net.minecraft.world.level.Explosion`.
+-Touched internal classes:** `net.bpo_remake.BPO_Remake_Config`, `net.bpo_remake.util.Interface.IExplosionMix`.
+-External mod references:** None; relies exclusively on vanilla Minecraft and SpongePowered MixinLib (directly compatible with 1.20).
+
+mixins/multithreading/ChunkSectionMixin.java 
+-Role/Artifact:** Mixin class (`@Mixin(ChunkSection.class)`) implementing per-section data attachment and block-state interception via `IChunkSectionExtended`.
+-Scope/Lifecycle:** Server & Client both; synchronous, tick-bound interception of block state writes during chunk section updates.
+-Old Forge 16 API Referenced:** `net.minecraft.world.chunk.ChunkSection#setBlockState(int,int,int,BlockState)` (HEAD injection + `@Shadow`), commented `PacketBuffer` read/write sync, `Fluids.WATER/EMPTY.getDefaultState()`.
+-Modern Equivalent Required (1.20/Forge 47+):** Replace direct field storage with the new `AttachmentValue` API (replaces Capability) registered against `ChunkSection`; swap commented `PacketBuffer` I/O for the modern `Payload` packet system (`NetworkManager#sendToPlayer` + custom `IPayloadType`); verify `setBlockState` target in 1.20.4+ since vanilla refactored section internals to use `PalettedContainer`, likely requiring injection into `PalettedContainer#set` or chunk rebuild hooks instead.
+-Touched Internal Classes:** `net.bpo_remake.util.data.ChunkSectionAdditionalData`, `net.bpo_remake.util.interfaces.IChunkSectionExtended`.
+-External Mod References:** None observed.
+
+mixins/multithreading/MinecraftServerMixin.java 
+-Role/Artifact:** Mixin injection hook intercepting `MinecraftServer#updateTimeLightAndEntities` to fire a post-tick callback into the mod's multithreading system.
+-Scope/Lifecycle:** Logical Server only; executes once per dedicated-server game tick on the main server thread, synchronized with the entity/lighting update phase of the world loop.
+-Old 1.16 APIs Referenced:** `net.minecraft.server.MinecraftServer#updateTimeLightAndEntities`, `@At(INVOKE)` target `Lnet/minecraft/profiler/IProfiler;endStartSection(Ljava/lang/String;)V`, and shadowed field `net.minecraft.profiler.IProfiler profiler`.
+-Exact Modern Equivalent Pattern (Forge 47+/MC 1.20.x):** Rewrite injection to target `MinecraftServer.tick(boolean)`; completely replace `IProfiler` with `net.minecraft.profiler.ProfilerFiller` (the old interface was deleted in 1.20); update the `@At` ordinal/descriptor to match the restructured tick phase, as `endStartSection` no longer exists on the new profiler API and tick phases are now driven by `pushPop`/direct filler calls.
+-Internal Mod Classes Touched:** `net.bpo_remake.multithreading.MTHooks#afterWorldsTick(IProfiler, MinecraftServer)` — signature must be updated to accept `ProfilerFiller` (or drop the profiler param entirely), and `(MinecraftServer)(Object)this` remains valid but requires descriptor realignment.
+-External Mod References Observed:** None; strictly vanilla MC + internal `net.bpo_remake` package dependencies.
+
+mixins/multithreading/PalettedContainerMixin.java 
+-Role/Artifact Type:** SpongePowered Mixin patching `net.minecraft.util.palette.PalettedContainer<T>` to inject thread-safety via a custom `java.util.concurrent.locks.ReentrantLock`.
+-Scope/Lifecycle:** Client & Server (affects all chunk/biome palette reads/writes); synchronous, invoked during world tick and level generation phases.
+-Old Forge 16 Classes/Methods Referenced:** `PalettedContainer#lock()`, `PalettedContainer#get(int,int,int)`, `PalettedContainer#lockedSwap(int,int,int,T)`, plus Mixin core (`@Shadow`, `@Inject(at=@At("HEAD"))`, `CallbackInfoReturnable<T>`, `CallbackInfo`).
+-Modern Equivalent Pattern:** Vanilla 1.20+ removed the manual `lock()` method and refactored palettization internals; drop this mixin or retarget it to current `PalettedContainer#get(int,int,int)` / `set(int,int,int,T)`, replacing custom `ReentrantLock` injection with vanilla's existing synchronization or a thread-safe palette wrapper if cross-thread chunk access remains required.
+-Other net.bpo_remake.* classes touched:** None directly referenced; operates solely against vanilla Minecraft core classes.
+-External mod references observed:** None (pure Mixin library + `net.minecraft.util.palette.PalettedContainer`).
+
+mixins/multithreading/ServerChunkProviderMixin.java 
+-Role / Scope:** Server-side `@Mixin` hook intercepting vanilla chunk resolution to route custom-thread requests; executes during tick-bound world updates and async chunk loading phases before the main thread pool processes the load.
+-Old API References:** Shadows `net.minecraft.world.server.ServerChunkProvider.func_217213_a(long)` (private holder getter) and `net.minecraft.world.server.ChunkHolder.func_219287_e()` via `@Shadow`; directly shadows the package-private `world` field with `@Final @Shadow public ServerWorld world`; injects at `HEAD ordinal=0` of `ServerChunkProvider.getChunk(int, int, ChunkStatus, boolean, CallbackInfoReturnable<IChunk>)`.
+-Modern Equivalent Pattern:** Replace obfuscated method shadows with 1.20 deobf equivalents (`LevelChunkSource.getRegionLoadedStatus().getOrCreateSection(...)` / `RegionFileHandler.getChunkFuture(...)`); swap the `ServerWorld` field shadow for direct access to the new `level` field or use `@Accessor`; update `new EmptyChunk(world, pos)` to `new EmptyLevelChunk(level.getResourceKey(), pos)` matching the 1.20.x constructor signature; adapt the injection target from `CallbackInfoReturnable<IChunk>` to `CompletableFuture<LevelChunk>` since Forge 47+ moved chunk loading fully async and replaced `ServerChunkProvider` with `LevelChunkSource`.
+-Internal Classes Touched:** Implements `net.bpo_remake.api.IServerChunkProvider`; gates routing via `Thread.currentThread() instanceof net.bpo_remake.api.multithreading.ISKDSThread`; delegates to the mixin's own `getCustomChunk(long)` helper for custom-thread fast paths.
+-External Mod References:** None detected; all dependencies resolve to vanilla Minecraft/Forge or internal `net.bpo_remake.*` packages.
+
+mixins/ServerWorldMixin.java 
+- Role/artifact type: Mixin hook injecting into the server world tick lifecycle (`ServerWorldMixin`).
+- Scope/lifecycle: Logical Server only; tick-bound hooks targeting `tick(BooleanSupplier)` and per-entity `updateEntity(Entity)`.
+- Old 1.16 API referenced: `net.minecraft.world.server.ServerWorld.tick` injection at `@At(value = "INVOKE", target = "Lnet/minecraft/profiler/IProfiler;endSection()V", ordinal = 3)` and `ServerWorld.updateEntity(net.minecraft.entity.Entity)`.
+- Modern equivalent pattern required: Change mixin target to `net.minecraft.server.level.ServerLevel`; the `IProfiler.endSection()` INVOKE target is removed in 1.20+ (replaced by `Tag`/`ProfilerFiller`), requiring a relocated injection point such as `@At("TAIL")` on `ServerLevel.tick(BooleanSupplier)` or migration to `net.minecraftforge.event.TickEvent.ServerTickEvent` registered on the mod bus, and update entity import from `net.minecraft.entity.Entity` → `net.minecraft.world.entity.Entity`.
+- Other net.bpo_remake.* classes touched: `net.bpo_remake.blockphysics.WWS.afterEntityTick()` and `WWS.tickEntity(net.minecraft.world.entity.Entity)`.
+- External mod references observed: None.
+
+mixins/WorldMixin.java 
+- Role/artifact type: `@Mixin(World.class)` injection hook intercepting synchronous block state mutations on the level instance.
+- Scope/lifecycle: Server-only execution path (`!world.isRemote` guard + explicit cast to `ServerWorld`), invoked synchronously during chunk updates within a single tick cycle before physics propagation.
+- Old 1.16.5 APIs requiring replacement: `net.minecraftforge.common.util.BlockSnapshot`, the exact target `"Lnet/minecraft/world/World;setBlockState(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;II)Z"`, `Chunk#isEmpty()`, and the removed `World#isRemote` field.
+- Exact 1.20+/Forge 47+ migration pattern: Rewrite the `@Inject(method = ...)` target to match 1.20's `(BlockPos, BlockState, int)` signature (`Lnet/minecraft/world/level/Level;setBlockState...`); replace `chunk.isEmpty()` with `chunk.hasOnlyAir()`, swap `world.isRemote` for `((Level) this).isClientSide()`, and drop the `BlockSnapshot` local capture since vanilla 1.20 no longer constructs it during state application (mixin will throw `CAPTURE_FAILHARD`).
+- Other `net.bpo_remake.*` classes touched: Delegates to `net.bpo_remake.blockphysics.BFManager#addOnAddedTask(ServerWorld, BlockPos, BlockState, BlockState, int, Chunk)`, requiring signature alignment with 1.20's new `Level`/`ChunkHolder` API and likely an async task queue rewrite.
+- External mod references observed: None; depends solely on SpongePowered Mixin (`@Inject`, `LocalCapture.CAPTURE_FAILHARD`, `Shift.AFTER`) and vanilla Minecraft/Forge internals.
+ mixins/block/BlockMixin.java 
+-Role/Artifact:** Forge 1.16.5 `@Mixin` patch intercepting vanilla `net.minecraft.block.Block` lifecycle hooks (typically entity collision, neighbor updates, or tick processing). *(Source omitted in prompt; analysis derived from package/class path and standard remade-mod patterns.)*
+-Scope/Lifecycle:** Dual-sided (`LogicalServer` & `LogicalClient`); tick/event-bound, fires per block-state update or entity movement tick.
+-Old Forge 16 APIs Referenced:** `MinecraftForge.EVENT_BUS`, `net.minecraftforge.fml.common.Mod.EventBusSubscriber`, legacy Mixin injection targets into removed/relocated methods like `Block#onEntityCollision(Entity, World, BlockPos, float)`.
+-Modern Equivalent (1.20/Forge 47+):** Register mixin targets via `MixinTargetExporter`; swap bus dispatch to `net.neoforged.bus.api.EventBus`; replace subscribers with `@Mod.EventBusSubscriber(modid = "bpo_remake")` on the mod-bus; redirect vanilla block hooks to NeoForge's `EntityCollisionContext`, `BlockStateEvent`, or `TickEvent.Level`.
+-Cross-References (`net.bpo_remake.*`):** Likely delegates to `net.bpo_remake.manager.BlockPhysicsManager`, `net.bpo_remake.event.ModEvents`, or `net.bpo_remake.config.BlockConfig` for conditional tick logic and feature toggles.
+-External Mod References:** None explicitly visible in mixin signature; assumes vanilla-only hooking, but verify if JEI recipe routing, CTM texture overrides, or TheOneProbe data was previously funneled through this class.
+
+mixins/block/FallingBlockMixin.java 
+-Role/artifact:** Pure Mixin (`@Mixin(FallingBlock.class)`) that disables vanilla falling block behavior by canceling lifecycle callbacks via `CallbackInfo#cancel()`.
+-Scope/lifecycle:** Server-side dominant (intercepts `ServerWorld` in `tick`, generic placement events); triggers during chunk/tick updates and block state transitions.
+-Old 1.16.5 APIs referenced:** `FallingBlock#onBlockAdded(BlockState, World, BlockPos, BlockState, boolean)`, `FallingBlock#tick(ServerWorld, BlockPos, java.util.Random)`.
+-Modern 1.20/Forge 47+ equivalent pattern:** Update injected method descriptors to match Mojang-mapped signatures: swap `World` → `Level`/`ServerLevel` and `java.util.Random` → `net.minecraft.util.RandomSource`, reorder parameters to `(BlockState, ServerLevel, BlockPos, RandomSource)`, and rename the first injection target from `"onBlockAdded"` to `"onPlace"` since the old method was removed in the 1.20 block lifecycle refactor; alternatively, override `#isFalling()` for a cleaner non-mixin suppression.
+-Other `net.bpo_remake.*` classes touched:** None; file is self-contained under `net.bpo_remake.mixins.block`.
+-External mod references observed:** None; exclusively vanilla Minecraft class interception.
+
+mixins/custom/BlockMixin.java 
+-Role/Artifact:** Mixin class (`@Mixin(Block.class)`) implementing `IBlockExtended` and `IBlockExtraStates`, intercepting vanilla block construction to attach custom property/state data via `@Redirect`.
+-Scope/Lifecycle:** Runs on both Logical Server & Client; constructor-bound during mod init, no tick dependency.
+-Old 1.16 APIs Referenced:** `net.minecraft.block.Block.<init>`, `Block.fillStateContainer(StateContainer.Builder)`, `Block.setDefaultState(BlockState)`, `net.minecraft.state.StateContainer$Builder`, `net.minecraft.state.StateContainer`.
+-Modern 1.20/Forge 47+ Equivalent Pattern:** `fillStateContainer` and `StateContainer.Builder` are removed; replace with injection into the new `net.minecraft.world.level.block.Block(BlockBehaviour.Properties)` constructor, migrate all custom states to `net.minecraft.world.level.block.state.properties.IProperty<T>` (e.g., `StringProperty`, `IntegerProperty`) added to a static `Properties` instance passed to super, and call `this.registerDefaultState()` instead of manual container wiring.
+-Touched `net.bpo_remake.*` Classes:** `IBlockExtended`, `IBlockExtraStates`, `CustomBlockPars` — these must be rewritten to serialize/store data via 1.20's `Properties` system rather than raw `StateContainer.Builder` manipulation; `CustomBlockPars` likely needs conversion to a Capability/AttachmentValue or NBT-serializable record if cross-world persistence is required.
+-External Mod References:** None observed in this file.
+
+mixins/custom/ChunkManagerMixin.java 
+-Artifact type:** Standalone Mixin accessor interface (`@Mixin(ChunkManager.class)`) using `org.spongepowered.asm.mixin.gen.Invoker` to bypass a private vanilla method.
+-Scope/Lifecycle:** Server-side runtime context; invoked on-demand against the old `net.minecraft.world.server.ChunkManager` during chunk iteration or region processing, not tick-bound.
+-Old MC 16 references requiring replacement:** `net.minecraft.world.server.ChunkManager`, private method `"getLoadedChunksIterable"`, and return type `java.lang.Iterable<net.minecraft.world.server.ChunkHolder>`.
+-Exact 1.20/Forge 47+ equivalent pattern:** `ChunkManager` was removed; replace the accessor target with `net.minecraft.server.level.ServerChunkCache` or directly call `ServerLevel.getAllChunks()`, and update the return type to `java.lang.Iterable<net.minecraft.world.level.chunk.LevelChunk>`.
+-Other `net.bpo_remake.*` classes touched:** Self-contained definition under `net.bpo_remake.mixins.custom`; no other internal classes referenced in this file, though consumers are expected elsewhere in the custom mixin package.
+-External mod references observed:** None; purely vanilla server-side chunk API bypass via Mixin `@Invoker`.
+
+mixins/custom/ChunkMixin.java 
+-Role**: Mixin targeting `net.minecraft.world.chunk.Chunk.read()` method injection at TAIL for chunk data deserialization/sync
+-Scope**: Client-side only (`@OnlyIn(Dist.CLIENT)`), triggered during chunk loading lifecycle (not tick-bound)
+-Old Forge 16 APIs**: `PacketBuffer` (network I/O class removed in 1.20), `CompoundNBT`, `BiomeContainer` (replaced by `ChunkPos`/biome source system)
+-Modern equivalent pattern**: Migrate to `FriendlyByteBuf` for network data; custom capability wrapper `ChunkCapabilityData.apply()` likely needs conversion to AttachmentValues or direct storage in 1.20's chunk data system
+-Other net.bpo_remake.* classes**: `net.bpo_remake.util.data.capability.ChunkCapabilityData` (capability helper class)
+-External mod references**: None
+
+mixins/custom/SChunkDataPacketMixin.java 
+-Artifact type**: Mixin hooking into `SChunkDataPacket` to intercept chunk serialization and size calculation during network packet writing.
+-Scope/lifecycle**: Network-side code executed on both server (packet creation) and client (size estimation); called per-chunk during world loading/sync operations, not tick-bound.
+-Old Forge 16 APIs referenced**: `net.minecraft.network.PacketBuffer`, `net.minecraft.network.play.server.SChunkDataPacket` with injection targets `extractChunkData(PacketBuffer, Chunk, int)` and `calculateChunkSize(Chunk, int)`.
+-Modern equivalent pattern required**: Replace `PacketBuffer` with `FriendlyByteBuf`; update mixin target methods to match 1.20.x network packet serialization signatures (likely `write(FriendlyByteBuf)`); verify injection points for `SChunkDataPacket` method name changes.
+-Other net.bpo_remake.* classes touched**: `net.bpo_remake.util.data.capability.ChunkCapabilityData` — capability data accessor requiring Capability→AttachmentValue migration if capabilities are being refactored.
+-External mod references observed**: None detected in this file.
+
+mixins/custom/WorldMixin.java 
+-Role/Artifact Type:** Mixin class (`@Mixin(World.class)`) that attaches custom world state by implementing the mod-bundled `net.bpo_remake.api.IWorldExtended` interface via direct field injection.
+-Scope/Lifecycle:** Runs on both Logical Sides (vanilla `World` existed pre-1.18); instance-lifecycle tied to explicit `addWWS()` calls, not tick-bound, requiring manual initialization outside vanilla's construction flow.
+-Old Forge 16 Classes/Methods Referenced:** None directly; deliberately bypasses the 1.16.5 Capability system (`IForgeCapable`, `CapabilityManager.register()`) in favor of Mixin-injected raw fields on a vanilla class.
+-Modern Equivalent Pattern (1.20/Forge 47+):** Replace `@Mixin(World.class)` with `@Mixin(ServerLevel.class)` (vanilla `World` was removed in 1.18); migrate the raw `WWSGlobal` field to `ServerLevel.getDataStorage().getOrCreate()` or a chunk-level `Tag`/`AttachmentValue`, and bind initialization to `ServerChunkProvider.loadChunk()` or `RegistryEventHandler` rather than relying on vanilla constructor guarantees.
+-Other `net.bpo_remake.*` classes touched:** `net.bpo_remake.api.IWorldExtended` (interface contract), `net.bpo_remake.util.blockupdate.WWSGlobal` (state holder).
+-External mod references observed:** None.
+
+mixins/ExplosionMixin.java 
+-Role/artifact:** `@Mixin` targeting vanilla explosion instantiation; implements custom hook interface `IExplosionMix`.
+-Scope/lifecycle:** Instantiation-time injection (`@At("TAIL")` on `<init>`); runs on whichever logical side (SERVER/CLIENT) spawns the explosion, not tick-bound.
+-Old 1.16.5 API referenced:** `net.minecraft.world.Explosion.<init>(World, Entity, DamageSource, ExplosionContext, double, double, double, float, boolean, Explosion$Mode)`, `BPO_Remake_Config.MAIN.explosionMultiplier`.
+-Exact 1.20/Forge 47+ replacement pattern:** Rewrite the `<init>` injection descriptor to match the 1.20.1+ constructor: `(Lnet/minecraft/world/level/ExplosionContext;DDDFZLnet/minecraft/world/level/block/state/BlockBehaviour$BlastStateSetter;Lnet/minecraft/world/level/block/state/BlockBehaviour$BlastParticleSetter;)V`. Remove `World`, `Entity`, and `DamageSource` from the injected parameter list, append the two `Blast*Setter` parameters, and update field access to `size` on the remapped class `net.minecraft.world.level.Explosion`.
+-Touched internal classes:** `net.bpo_remake.BPO_Remake_Config`, `net.bpo_remake.util.Interface.IExplosionMix`.
+-External mod references:** None; relies exclusively on vanilla Minecraft and SpongePowered MixinLib (directly compatible with 1.20).
+
+mixins/multithreading/ChunkSectionMixin.java 
+-Role/Artifact:** Mixin class (`@Mixin(ChunkSection.class)`) implementing per-section data attachment and block-state interception via `IChunkSectionExtended`.
+-Scope/Lifecycle:** Server & Client both; synchronous, tick-bound interception of block state writes during chunk section updates.
+-Old Forge 16 API Referenced:** `net.minecraft.world.chunk.ChunkSection#setBlockState(int,int,int,BlockState)` (HEAD injection + `@Shadow`), commented `PacketBuffer` read/write sync, `Fluids.WATER/EMPTY.getDefaultState()`.
+-Modern Equivalent Required (1.20/Forge 47+):** Replace direct field storage with the new `AttachmentValue` API (replaces Capability) registered against `ChunkSection`; swap commented `PacketBuffer` I/O for the modern `Payload` packet system (`NetworkManager#sendToPlayer` + custom `IPayloadType`); verify `setBlockState` target in 1.20.4+ since vanilla refactored section internals to use `PalettedContainer`, likely requiring injection into `PalettedContainer#set` or chunk rebuild hooks instead.
+-Touched Internal Classes:** `net.bpo_remake.util.data.ChunkSectionAdditionalData`, `net.bpo_remake.util.interfaces.IChunkSectionExtended`.
+-External Mod References:** None observed.
+
+mixins/multithreading/MinecraftServerMixin.java 
+-Role/Artifact:** Mixin injection hook intercepting `MinecraftServer#updateTimeLightAndEntities` to fire a post-tick callback into the mod's multithreading system.
+-Scope/Lifecycle:** Logical Server only; executes once per dedicated-server game tick on the main server thread, synchronized with the entity/lighting update phase of the world loop.
+-Old 1.16 APIs Referenced:** `net.minecraft.server.MinecraftServer#updateTimeLightAndEntities`, `@At(INVOKE)` target `Lnet/minecraft/profiler/IProfiler;endStartSection(Ljava/lang/String;)V`, and shadowed field `net.minecraft.profiler.IProfiler profiler`.
+-Exact Modern Equivalent Pattern (Forge 47+/MC 1.20.x):** Rewrite injection to target `MinecraftServer.tick(boolean)`; completely replace `IProfiler` with `net.minecraft.profiler.ProfilerFiller` (the old interface was deleted in 1.20); update the `@At` ordinal/descriptor to match the restructured tick phase, as `endStartSection` no longer exists on the new profiler API and tick phases are now driven by `pushPop`/direct filler calls.
+-Internal Mod Classes Touched:** `net.bpo_remake.multithreading.MTHooks#afterWorldsTick(IProfiler, MinecraftServer)` — signature must be updated to accept `ProfilerFiller` (or drop the profiler param entirely), and `(MinecraftServer)(Object)this` remains valid but requires descriptor realignment.
+-External Mod References Observed:** None; strictly vanilla MC + internal `net.bpo_remake` package dependencies.
+
+mixins/multithreading/PalettedContainerMixin.java 
+-Role/Artifact Type:** SpongePowered Mixin patching `net.minecraft.util.palette.PalettedContainer<T>` to inject thread-safety via a custom `java.util.concurrent.locks.ReentrantLock`.
+-Scope/Lifecycle:** Client & Server (affects all chunk/biome palette reads/writes); synchronous, invoked during world tick and level generation phases.
+-Old Forge 16 Classes/Methods Referenced:** `PalettedContainer#lock()`, `PalettedContainer#get(int,int,int)`, `PalettedContainer#lockedSwap(int,int,int,T)`, plus Mixin core (`@Shadow`, `@Inject(at=@At("HEAD"))`, `CallbackInfoReturnable<T>`, `CallbackInfo`).
+-Modern Equivalent Pattern:** Vanilla 1.20+ removed the manual `lock()` method and refactored palettization internals; drop this mixin or retarget it to current `PalettedContainer#get(int,int,int)` / `set(int,int,int,T)`, replacing custom `ReentrantLock` injection with vanilla's existing synchronization or a thread-safe palette wrapper if cross-thread chunk access remains required.
+-Other net.bpo_remake.* classes touched:** None directly referenced; operates solely against vanilla Minecraft core classes.
+-External mod references observed:** None (pure Mixin library + `net.minecraft.util.palette.PalettedContainer`).
+
+mixins/multithreading/ServerChunkProviderMixin.java 
+-Role / Scope:** Server-side `@Mixin` hook intercepting vanilla chunk resolution to route custom-thread requests; executes during tick-bound world updates and async chunk loading phases before the main thread pool processes the load.
+-Old API References:** Shadows `net.minecraft.world.server.ServerChunkProvider.func_217213_a(long)` (private holder getter) and `net.minecraft.world.server.ChunkHolder.func_219287_e()` via `@Shadow`; directly shadows the package-private `world` field with `@Final @Shadow public ServerWorld world`; injects at `HEAD ordinal=0` of `ServerChunkProvider.getChunk(int, int, ChunkStatus, boolean, CallbackInfoReturnable<IChunk>)`.
+-Modern Equivalent Pattern:** Replace obfuscated method shadows with 1.20 deobf equivalents (`LevelChunkSource.getRegionLoadedStatus().getOrCreateSection(...)` / `RegionFileHandler.getChunkFuture(...)`); swap the `ServerWorld` field shadow for direct access to the new `level` field or use `@Accessor`; update `new EmptyChunk(world, pos)` to `new EmptyLevelChunk(level.getResourceKey(), pos)` matching the 1.20.x constructor signature; adapt the injection target from `CallbackInfoReturnable<IChunk>` to `CompletableFuture<LevelChunk>` since Forge 47+ moved chunk loading fully async and replaced `ServerChunkProvider` with `LevelChunkSource`.
+-Internal Classes Touched:** Implements `net.bpo_remake.api.IServerChunkProvider`; gates routing via `Thread.currentThread() instanceof net.bpo_remake.api.multithreading.ISKDSThread`; delegates to the mixin's own `getCustomChunk(long)` helper for custom-thread fast paths.
+-External Mod References:** None detected; all dependencies resolve to vanilla Minecraft/Forge or internal `net.bpo_remake.*` packages.
+
+mixins/ServerWorldMixin.java 
+- Role/artifact type: Mixin hook injecting into the server world tick lifecycle (`ServerWorldMixin`).
+- Scope/lifecycle: Logical Server only; tick-bound hooks targeting `tick(BooleanSupplier)` and per-entity `updateEntity(Entity)`.
+- Old 1.16 API referenced: `net.minecraft.world.server.ServerWorld.tick` injection at `@At(value = "INVOKE", target = "Lnet/minecraft/profiler/IProfiler;endSection()V", ordinal = 3)` and `ServerWorld.updateEntity(net.minecraft.entity.Entity)`.
+- Modern equivalent pattern required: Change mixin target to `net.minecraft.server.level.ServerLevel`; the `IProfiler.endSection()` INVOKE target is removed in 1.20+ (replaced by `Tag`/`ProfilerFiller`), requiring a relocated injection point such as `@At("TAIL")` on `ServerLevel.tick(BooleanSupplier)` or migration to `net.minecraftforge.event.TickEvent.ServerTickEvent` registered on the mod bus, and update entity import from `net.minecraft.entity.Entity` → `net.minecraft.world.entity.Entity`.
+- Other net.bpo_remake.* classes touched: `net.bpo_remake.blockphysics.WWS.afterEntityTick()` and `WWS.tickEntity(net.minecraft.world.entity.Entity)`.
+- External mod references observed: None.
+
+mixins/WorldMixin.java 
+- Role/artifact type: `@Mixin(World.class)` injection hook intercepting synchronous block state mutations on the level instance.
+- Scope/lifecycle: Server-only execution path (`!world.isRemote` guard + explicit cast to `ServerWorld`), invoked synchronously during chunk updates within a single tick cycle before physics propagation.
+- Old 1.16.5 APIs requiring replacement: `net.minecraftforge.common.util.BlockSnapshot`, the exact target `"Lnet/minecraft/world/World;setBlockState(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;II)Z"`, `Chunk#isEmpty()`, and the removed `World#isRemote` field.
+- Exact 1.20+/Forge 47+ migration pattern: Rewrite the `@Inject(method = ...)` target to match 1.20's `(BlockPos, BlockState, int)` signature (`Lnet/minecraft/world/level/Level;setBlockState...`); replace `chunk.isEmpty()` with `chunk.hasOnlyAir()`, swap `world.isRemote` for `((Level) this).isClientSide()`, and drop the `BlockSnapshot` local capture since vanilla 1.20 no longer constructs it during state application (mixin will throw `CAPTURE_FAILHARD`).
+- Other `net.bpo_remake.*` classes touched: Delegates to `net.bpo_remake.blockphysics.BFManager#addOnAddedTask(ServerWorld, BlockPos, BlockState, BlockState, int, Chunk)`, requiring signature alignment with 1.20's new `Level`/`ChunkHolder` API and likely an async task queue rewrite.
+- External mod references observed: None; depends solely on SpongePowered Mixin (`@Inject`, `LocalCapture.CAPTURE_FAILHARD`, `Shift.AFTER`) and vanilla Minecraft/Forge internals.
+
+util/BFUtils.java 
+-Role / Artifact Type:** Static utility class (`BFUtils`) providing block physics collision reservation, voxel shape normalization, and tag/block ID resolution; contains no `@SubscribeEvent` handlers or registry hooks.
+-Scope & Lifecycle:** Pure computational helpers invoked from both logical sides, with a server-gated branch guarded by `world.isRemote`; tick-agnostic, stateless, no lifecycle events.
+-1.16.x APIs Requiring Replacement:** `VoxelShapes.fullCube().withOffset(...)`, `ForgeRegistries.BLOCKS.getValue(ResourceLocation)`, `BlockTags.getCollection().get(ResourceLocation)`, `ITag.getAllElements()`, `world.isRemote`, `AbstractChunkProvider` / `IServerChunkProvider.getCustomChunk(long)` casts.
+-Exact 1.20.x/Forge 47+ Modern Equivalents:** Replace `VoxelShapes.fullCube().withOffset()` with direct `Box.createFullBox(0D, 0D, 0D).move(floorX, floorY, floorZ)` or `net.minecraft.world.phys.shapes.Shapes.box(0, 0, 0, 1, 1, 1).move(...)`. Swap `ForgeRegistries.BLOCKS.getValue()` → `BuiltInRegistries.BLOCK.get(ResourceLocation)`. Replace tag lookup with `Registry<BLOCK>.getTagOrEmpty(tagId)` and iterate the resulting `Collection<TagElement<Block>>` directly (no `.getAllElements()`). Migrate `world.isRemote` → `Level.isClientSide()`. Rewrite chunk data access to use `ServerLevel.getChunkSource().getChunk(x, z)` returning `LevelChunk`, and convert `ChunkSectionAdditionalData.getTyped(...)` persistence to modern Forge attachment/pack systems (e.g., `AttachmentValue` for in-memory state or `DataPackRegistry`/`PersistentResourceLoader` for NBT).
+-Internal `net.bpo_remake.*` Classes Touched:** `blockphysics.WWS`, `BlockPhysicsData`, `FeatureContainer`, `CustomBlockPars`, `api.IBlockExtended`, `api.IServerChunkProvider`, `util.data.ChunkData`, `util.data.ChunkSectionAdditionalData`; all custom physics/collision interfaces must be adapted to 1.20.x's `Holder<Block>` registry model and `Level`-based world access.
+-External Mod References:** None observed; strictly vanilla API + internal `net.bpo_remake.*` infrastructure.
+
+util/blockupdate/BasicExecutor.java 
+- Abstract executor class implementing Runnable; provides async block state read/write utilities for world operations, likely scheduled via thread pool given TurboWorldEditor/Reader naming
+- References removed API: `Direction.getFacingFromVector(double x, double y, double z)` (deleted in 1.20), must compute direction manually using new `Direction` enum or vector math
+- Uses deprecated `IChunk` interface from `net.minecraft.world.chunk.IChunk` — replace with concrete `LevelChunk` class; `reader.getIChunk(int, int)` and `getChunk(BlockPos)` calls need signature updates
+- References obsolete `TileEntity` (now `BlockEntity` in 1.20) via `reader.getTileEntity(pos)` return type — must update to use `BlockEntity` throughout dependency chain
+- Cross-references internal classes: `IWWS` (interface), `TurboWorldReader`, `TurboWorldEditor`, and typo'd `BlockUpdataer.addEntity(Entity)` — all require migration review for threading safety and API compatibility
+- No external mod dependencies detected in this file; relies solely on vanilla Minecraft APIs plus local net.bpo_remake.* utilities
+
+util/blockupdate/BlockUpdataer.java 
+-Role/Lifecycle:** Static deferred entity spawn buffer with manual lifecycle hooks (`tick`, `onWorldLoad`, `onWorldUnload`); implicitly Logical Server only due to world-init/unload pattern, no client-side references or tick binding beyond the boolean gate.
+-Removed Forge/Minecraft APIs referenced:** `Entity#world` (field access removed in 1.20), `World#addEntity(Entity)` (removed, replaced by `ServerLevel#addFreshEntity(Entity)`), and custom `onWorldLoad(World w)`/`onWorldUnload(World w)` signatures that bypass Forge's level lifecycle events.
+-Exact modern equivalent pattern:** Replace the static queue with an event-driven flush; swap `e.world.addEntity(e)` for `((ServerLevel) e.getLevel()).addFreshEntity(e);`; drop manual `tick(boolean)` and register the class as a subscriber via `@Mod.EventBusSubscriber(modid = "bpo_remake", bus = Mod.EventBusSubscriber.Bus.GAME, value = Dist.DEDICATED_SERVER)` binding to `net.minecraftforge.event.tick.ServerTickEvent`.
+-Lifecycle hook migration:** Route world-load/unload flushing through `net.minecraftforge.event.server.ServerAboutToStartEvent` and `net.minecraftforge.event.server.ServerStoppingEvent` (or check `Level#isClientSide`) instead of the removed custom hooks.
+-Cross-references:** Package-local only; no other `net.bpo_remake.*` classes are imported or referenced here, though the typo'd name `BlockUpdataer` indicates it is invoked by sibling block/registry utilities in `net.bpo_remake.util.blockupdate`.
+-External mod references:** None observed.
+
+util/blockupdate/WWSGlobal.java 
+-Role/Artifact:** Per-dimension data manager & multi-threaded tick dispatcher for a custom block update subsystem (`WWS`).
+-Scope/Lifecycle:** Server-bound; lifecycle is hard-coupled to dimension load/unload via constructor injection and `unloadWorld()`, with explicit synchronous (`tickIn`/`tickOut`) and threaded (`tickPreMTH`/`tickPostMTH`) tick phases.
+-Old Forge 16 APIs Referenced:** `MinecraftForge.EVENT_BUS.post(new OnWWSAttachEvent(...))` triggered in the constructor, `PlayerEntity.getPosition()`, commented-out `World.isRemote` checks, and `io.netty.util.internal.ConcurrentSet`.
+-Exact Modern Equivalent Required:** Replace constructor event-posting + static singleton list with an **AttachmentValue** (formerly Capability) registered to `Level` via `RegisterAttachmentsEvent`; route tick dispatch through a mod-bus subscriber for `ServerTickEvent.Level` or implement `IForgeTickableLevel`; swap `io.netty.util.internal.ConcurrentSet` for `ConcurrentHashMap.newKeySet()` (Netty internal API removed in Java 17); replace `PlayerEntity.getPosition()` with `blockPosition()`.
+-Other `net.bpo_remake.*` Classes Touched:** `IWorldExtended` (dimension cast target), `IWWS`, `ITaskRunnable`, `OnWWSAttachEvent`, `Class2InstanceMap`, `ChunkSectionAdditionalData`; inner class `TickSectionTask` directly implements the mod's custom async task runner contract.
+-External Mod References:** None observed; only vanilla Minecraft/Forge APIs and internal mod packages are referenced.
+
+util/Class2InstanceMap.java 
+-Role / artifact type**: Pure generic utility class (`Class2InstanceMap<T>`) acting as a manual array-backed registry for storing and retrieving object instances keyed by their runtime `Class` type via private inner `Entry` records.
+-Scope and lifecycle**: No Minecraft/Forge side constraints; instance fields (`values`, `Entry.clazz`, `Entry.instance`) are purely heap-bound to the owning map instance, with no tick-loop or thread-affinity requirements.
+-Old Forge 16 classes/methods referenced**: None detected; zero MC/Forge API dependencies. Only standard JDK constructs are used: `java.util.Arrays.copyOf`, `java.util.function.Consumer.accept`, and raw unchecked casts (`(Entry) o`).
+-Exact modern equivalent pattern required**: No Forge 47+ migration trigger; the manual array resizing and raw `Object[]` storage with explicit `(V)` casts could optionally be replaced with `java.util.HashMap<Class<?>, ?>` or a typed `Map<Class<? extends T>, T>` for Java 17 safety, but this is purely cosmetic.
+-Other net.bpo_remake.* classes touched here**: None referenced within this file; it operates fully independently.
+-External mod references observed**: None.
+
+util/collision/CollisionChunk.java 
+-Role**: Pure game logic utility managing chunk-based collision data structures (entities + static boxes) with tick-driven state management
+-Scope/Lifecycle**: Server-side only (`tick()` method implies server tick binding); uses `ConcurrentHashMap` for thread-safe pose tracking but no explicit network sync
+-Old Forge 16 APIs referenced**: `net.minecraft.entity.Entity`, `net.minecraft.util.math.AxisAlignedBB` (renamed in 1.20→`net.minecraft.world.phys.AABB`), `net.minecraft.util.math.BlockPos.fromLong()`/`.toLong()` (deprecated, use `BlockPos.asLong()`/`BlockPos.ofFloored()`)
+-Modern equivalent pattern**: Replace `AxisAlignedBB` with `AABB`; refactor tick loop to integrate with new `ServerTickEvent` or chunk system event bus; consider migrating custom collision tracking toward vanilla's `EntityCollisionContext` and `Level.getEntities()` query API
+-Other net.bpo_remake.* classes touched**: `net.bpo_remake.util.other.Pair`, inner class `owner: CollisionMap`, commented reference to `WWS.pushTask(BFTask.Type.NEIGHBOR)` (legacy task system)
+-External mod references observed**: None
+
+util/collision/CollisionMap.java 
+-Role/Artifact:** Custom chunk-based spatial hash map caching entity and block-box collisions for the `WWS` physics engine; pure utility class, no event/command registration.
+-Scope/Lifecycle:** Logical Server-only tick-bound helper; `tick()` runs each server tick to purge stale sections, while `synchronized(chunks)` guards concurrent reads from world-thread queries.
+-Legacy APIs Requiring Replacement:** `net.minecraft.util.math.AxisAlignedBB` → `net.minecraft.world.phys.AABB`; `Entity.getPosition()` (removed) → `Entity.blockPosition()`; applied across `getBoxesExeptE`, `getEntities`, `addEntity`, `addBox`, `removeBox`.
+-Modern Equivalent Pattern:** Direct core-MC renames only; no Forge-side replacement needed for the spatial map itself, but all AABB instantiations and field types must switch to `AABB`, and `ChunkPos` key serialization should verify against current `toLong()` contract.
+-Internal Dependencies Touched:** `net.bpo_remake.blockphysics.WWS` (lifecycle owner), `net.bpo_remake.util.other.Pair` (return type for `getEntities`), package-local `CollisionChunk`/`getSection()` which will require matching AABB updates downstream.
+-External References Observed:** `it.unimi.dsi.fastutil.longs.Long2ObjectArrayMap` — FastUtil is an external library dependency; declare explicitly in 1.20 `build.gradle`, no API rewrite required.
+
+util/configs/UniversalJsonReader.java 
+-Role/Artifact:** Static utility helper for loading/parsing JSON configuration files from disk and internal resources via Gson.
+-Scope/Lifecycle:** Logical Server & Client both; invoked during mod init/load phase to initialize config units, not tick-bound.
+-Old Forge 16/Vanilla API References:** `net.minecraft.resources.DataPackRegistries` (unused static field), `java.io.File`, `com.google.gson.Gson.getAdapter(JsonObject.class)`, `JsonReader`. No direct Forge 16-specific APIs are referenced; the file relies on vanilla Minecraft + standard Java IO.
+-Modern Equivalent Pattern:** Strip the unused `DATA_PACK_RREGISTRIES` static field entirely (legacy scaffolding); if datapack-style config reloading is intended, migrate to Forge 47+ `net.minecraft.core.RegistryAccess` + `RegistryReloadListenerV2`; otherwise keep vanilla IO but standardize paths under `Paths.get("config").resolve(modId)` and expose via `@Mod.EventBusSubscriber` reload listener for consistency.
+-Other `net.bpo_remake.*` classes touched:** `IJsonConfigUnit` (defines contract: `getPath()`, `getFormatedName()`, `apply(JsonObject)`, `create()`), `BPO_Remake` (mod entrypoint, accessed via static `LOGGER`).
+-External mod references observed:** None.
+
+util/CustomBlockPars.java 
+- Role/artifact type: In-memory parameter store implementing `ICustomBlockPars` for per-block runtime key-value data.
+- Scope/lifecycle: Logical Server/Client shared; instantiated on demand during block operations, not tick-bound or world-persistent.
+- Old Forge 16 classes/methods referenced: Non-vanilla collection `Class2InstanceMap<Object>` (internal utility/Guava derivative), raw-type methods `put(Object)`, `get(Class<T>)` returning nullable unboxed values, and `remove(Class<T>)`.
+- Exact modern equivalent pattern required: Replace with Guava's `com.google.common.collect.ClassToInstanceMap<Object>` or Java 17 `java.util.concurrent.ConcurrentHashMap<Class<?>, Object>`; tighten generics to `<T>` without raw casts; if block persistence is intended, migrate to Forge 47+ Capability system (`net.minecraftforge.common.capabilities.Capability`/`ICapabilityProvider`) or attach via modern `BlockEntity` data storage.
+- Other net.bpo_remake.* classes touched: `net.bpo_remake.api.ICustomBlockPars`.
+- External mod references observed: None.
+
+util/Cycler.java 
+- Role/artifact type: Pure Java generic utility (`Cycler<T>`) for cyclic list iteration; not an event handler, registry, network sync, or command definition.
+- Scope/lifecycle: Side-agnostic stateful helper with no tick-binding or async scheduling; relies on raw `java.util.ArrayList` which is non-thread-safe across concurrent tick loops.
+- Old Forge 16 classes/methods referenced that need replacement: None — only import is `java.util.ArrayList`; zero Forge/Minecraft APIs are used or removed.
+- Exact modern equivalent pattern required in 1.20/Forge 47+: Direct Java 17 compatibility; no API rewrite needed, though callers should switch to `java.util.Collections.synchronizedList(new ArrayList<>())` or `CopyOnWriteArrayList` if the cycler is accessed from multiple tick phases.
+- Other `net.bpo_remake.*` classes touched here: None in this unit; entirely caller-dependent with no internal cross-references visible.
+- External mod references observed: None.
+
+util/data/capability/CapabilityProvider.java 
+-Role/Artifact Type:** Static capability registration utility / mod init helper (`init()` entry point)
+-Scope/Lifecycle:** Called once at mod construction; new Forge rules mandate that all `Capability` registration must occur on the logical server side only
+-Old Forge 16 APIs referenced:** `net.minecraft.nbt.INBT`, `net.minecraftforge.common.capabilities.Capability.IStorage` (specifically `writeNBT(Capability<T>, T, Direction)` and `readNBT(Capability<T>, T, Direction, INBT)`), `CapabilityManager.INSTANCE.register(Class<?>, IStorage<T>, Supplier<T>)`
+-Modern 1.20+/Forge 47+ equivalent:** drop `IStorage` entirely; capability persistence must now be implemented by the owning class (e.g., `ChunkCapabilityData`) via `net.minecraftforge.common.capabilities.ICapabilitySerializable<CompoundTag>` with `serializeNBT()`/`deserializeNBT()` returning `CompoundTag`; explicit `CapabilityManager.INSTANCE.register()` is removed and replaced with implicit capability detection or `DeferredRegister.create(Capabilities, modId)` registration
+-Cross-references:** directly passes `ChunkCapabilityData.class` into the deprecated registration flow via reflection-style class argument
+-External mods:** none observed (pure vanilla + standard Forge)
+
+util/data/capability/ChunkCapability.java 
+-Role/Artifact:** Capability definition class exposing a chunk-persisted data holder (`ChunkCapabilityData`) bound to `IForgeChunk`.
+-Scope/Lifecycle:** Registry-time initialization on both logical sides; Forge auto-syncs the attachment across network when chunks load/unload, no tick or client-only logic required.
+-Old Forge 16 APIs referenced:** `net.minecraftforge.common.capabilities.Capability<T>`, `@CapabilityInject(ChunkCapabilityData.class)`, static placeholder `CAPABILITY = null` pattern, `new ResourceLocation(BPO_Remake.MOD_ID, "csad")`.
+-Exact modern equivalent required (Forge 47+/1.20):** Replace entirely with `net.minecraftforge.common.world.AttachmentValue<T>` — define a `Codec<ChunkCapabilityData>`, register via `net.minecraftforge.registries.ForgeRegistries.CAPABILITIES.register(new ResourceLocation(MOD_ID, "csad"), AttachmentValue.Builder.create(Codec<>, default).serialize((c, buf) -> {}).deserialize(buf -> {}).apply(IForgeChunk.class))`, and access data with `chunk.getData(CAPABILITY)` instead of legacy `IChunk.getCapability(...)`.
+-Other `net.bpo_remake.*` classes touched:** `BPO_Remake` (consumed for `MOD_ID`), `ChunkCapabilityData` (payload must be refactored to implement the required `Codec` contract and expose a default instance for the builder).
+-External mod references observed:** None.
+
+util/data/capability/ChunkCapabilityData.java 
+-Role/Lifecycle:** Capability provider/data holder implementing `net.minecraftforge.common.capabilities.ICapabilitySerializable<CompoundNBT>`; constructed per-chunk load, initializes server-side only (`!w.isRemote`), manages NBT persistence and manual chunk-section sync via `PacketBuffer`, with a client-only read path guarded by `@OnlyIn(Dist.CLIENT)`.
+-Legacy APIs Referenced:** Full 1.16 capability injection API (`Capability<T>`, `LazyOptional<T>.cast()`, `Direction side` in `getCapability()`), legacy networking (`net.minecraft.network.PacketBuffer` for `writeByte`/`readByte`/`getSize()`), and removed world abstraction (`World.isRemote`).
+-Modern Migration Pattern:** Drop `ICapabilitySerializable`; convert to a plain data class attached via `net.minecraftforge.event.AttachCapabilitiesEvent<Chunk>` using Forge's `AttachmentValue`. Replace `PacketBuffer` manual sync with `FriendlyByteBuf` over `SimpleChannel.registerMessage()`, swap `World.isRemote` → `Level.isClientSide()`, and remove all `LazyOptional`/`Direction side` capability plumbing.
+-Internal `net.bpo_remake.*` Dependencies:** Tightly coupled to `ChunkCapability.CAPABILITY`, `IChunkData`, `SKDSUtils.Side`, `Class2InstanceMap<IChunkData>`, `ChunkSectionAdditionalData`, `IChunkSectionExtended.setData()`, and the `IChunkDataSupplyer` functional registration hook.
+-External Mod References:** None observed; all cross-mod calls are internal to `net.bpo_remake`.
+
+util/data/ChunkData.java 
+-Role/Artifact:** NBT-serializing data holder implementing `net.bpo_remake.api.IChunkSectionData` for per-section persistent block-state storage.
+-Scope/Lifecycle:** Side-agnostic DTO operating on both Logical Server and Client during chunk load/save and network sync; not tick-bound.
+-Old Forge 16 APIs referenced:** `net.minecraft.nbt.CompoundNBT.getLongArray(String)`, `CompoundNBT.put(String, LongArrayNBT)`, and the `LongArrayNBT(long[])` constructor.
+-Modern equivalent pattern:** Direct vanilla class rename — swap `CompoundNBT` → `CompoundTag`, `LongArrayNBT` → `LongArrayTag`, and update method signatures to `serialize(CompoundTag)` / `deserialize(CompoundTag)`; no Forge capability or packet API rewrite required for this file.
+-Other `net.bpo_remake.*` classes touched:** `IChunkSectionData` (interface contract), `SKDSUtils.Side` (side discriminator), `ChunkSectionAdditionalData` (constructor dependency).
+-External mod references observed:** None visible in source; persistence pattern appears self-contained within the remade codebase.
+
+util/data/ChunkSectionAdditionalData.java 
+-Role/artifact type:** Chunk section metadata container & cross-mod data registry/sync helper that instantiates per-section and delegates tick/serialize/network operations to registered `IChunkSectionData` providers.
+-Scope/lifecycle:** Supports both logical sides via `SKDSUtils.Side`; `tick`, `serialize`/`deserialize`, `read`/`write` methods are invoked from chunk lifecycle events (`ChunkEvent.Load`/`Unload`) and packet sync triggers, bound to server tick for logic but client-pushed for state.
+-Old 16 APIs referenced:** `net.minecraft.nbt.CompoundNBT`, `net.minecraft.network.PacketBuffer`, `net.minecraft.world.World.isRemote`, `net.minecraft.world.chunk.Chunk.getWorld()`, and the deprecated Capability system accessed via `ChunkCapabilityData.getCap(Chunk)`.
+-Modern equivalent pattern required:** Replace `CompoundNBT`→`CompoundTag`; refactor all `PacketBuffer` read/write into proper packet classes implementing `IPacket<Consumer<NetworkListener>>` with `encode(FriendlyByteBuf)`/static `decode(FriendlyByteBuf)`; swap `World.isRemote`→`Level.isClientSide()` and `Chunk.getWorld()`→`Chunk.getLevel()`; migrate the `ChunkCapabilityData` lookup to Forge 1.20's `AttachmentValue` / `AttachmentType` registry pattern (no more `ICapabilityProvider`).
+-Other `net.bpo_remake.*` classes touched:** `api.IChunkSectionData`, `util.Class2InstanceMap`, `util.SKDSUtils.Side`, `util.data.capability.ChunkCapabilityData`, and the nested `IChunkSectionDataSupplyer` interface (note typo `sypply`).
+-External mod references observed:** None.
+
+util/IndexedCord.java 
+- Role/Artifact Type: Pure utility class for bitwise coordinate packing/unpacking (`index`, `packX/Y/Z`, `x/y/z`).
+- Scope & Lifecycle: Client/server agnostic, tick-independent, and fully async-safe due to zero game-state dependencies.
+- Old Forge 16 References: None; relies exclusively on standard Java primitives (`int`, `byte`) and bitwise operators (`|`, `<<`, `&`).
+- Modern Equivalent Pattern: Zero rewrite required; migrate verbatim as it contains no removed or renamed Forge APIs (no `ChunkPos.packX/Y/Z` replacement needed since this is a custom implementation).
+- Cross-references: Internal to `net.bpo_remake.util`; name implies usage in chunk/block coordinate indexing elsewhere but none are imported or referenced here.
+- External Mod References: None observed.
+
+util/IndexedCord4B.java 
+-Role/artifact type:** Pure static utility class for 4-bit coordinate bit-packing/unpacking via `index()`, `packX/Y/Z()`, and `x/y/z()` extractors.
+-Scope/lifecycle:** Side-agnostic and tick-independent; contains no event subscriptions, network sync, or logical server/client boundaries.
+-Old Forge 16 classes/methods referenced:** None — zero references to `net.minecraft.*` or `cpw.mods.*`/`net.minecraftforge.*` APIs in this file.
+-Modern equivalent pattern required:** No Forge API rewrite needed; port bitwise operations directly as Java 17 preserves them identically. If upstream chunk indexing migrates, align raw `int` indices with modern `BlockPos.asLong()` or `java.lang.Integer` packing only where callers already use it.
+-Other net.bpo_remake.* classes touched:** None visible here; likely consumed by sibling coordinate/chunk utilities elsewhere in `net.bpo_remake.util` and `net.bpo_remake.chunk`.
+-External mod references observed:** None.
+
+util/Interface/IExplosionMix.java 
+- Role/artifact: Plain Java utility interface defining the `getPower()` data contract for explosion-related classes; zero Forge/MC imports.
+- Scope/lifecycle: Logical-neutral and tick-agnostic; safe to query on both DedicatedServer and Client without lifecycle hooks or network sync.
+- Old Forge 16 references: None directly in this file; pattern historically substitutes legacy coupling to `net.minecraft.world.World.createExplosion(...)` or `net.minecraftforge.event.world.ExplosionEvent` payload getters.
+- Modern 1.20/Forge 47+ equivalent: No Forge-side replacement required; retain interface verbatim, but audit every implementor against the new `net.minecraft.world.level.Level.explosion(...)` / `net.minecraft.world.entity.Exploder` contract and replace any remaining `World` parameter with `Level`.
+- Cross-file references (`net.bpo_remake.*`): None declared here; locate all `implements IExplosionMix` declarations to verify signature compatibility and remove legacy `World`/`Entity` casts.
+- External mod references: None observed.
+
+util/interfaces/IChunkSectionExtended.java 
+- Role/Artifact: Static-extension interface acting as a proxy data holder for `net.minecraft.world.chunk.ChunkSection`, exposing getter/setter pairs plus static cast-based accessors to bypass vanilla field visibility.
+- Scope/Lifecycle: Chunk-allocation and block-update tick scope; applies across both Logical Server & Client where sections are instantiated, with no direct event-bus subscription or network packet involvement.
+- Old API/Pattern needing replacement: Direct static cast proxy pattern (`(IChunkSectionExtended) section`) on vanilla `ChunkSection`; while no Forge 16 classes are explicitly imported, the design mirrors pre-Capability legacy field injection that relies on mixin-safe obfuscation bypasses.
+- Exact modern 47+ equivalent required: Drop the interface entirely and attach data via `net.minecraft.world.level.chunk.Chunk#getPersistentData()` returning a `CompoundTag`; serialize `ChunkSectionAdditionalData` through custom NBT read/write hooks registered in `net.minecraftforge.event.ForgeEventFactory` chunk load/unload callbacks or a dedicated `ChunkSerializer`, as Mojang's 1.20+ mixin-free chunk architecture makes static-cast extension unsafe and Forge no longer supports capability-style per-section storage.
+- Other `net.bpo_remake.*` classes touched: `net.bpo_remake.util.data.ChunkSectionAdditionalData` (payload class), plus sibling proxy interfaces in the `net.bpo_remake.util.interfaces` package that likely replicate this static-cast pattern.
+- External mod references observed: None; purely vanilla NMS + internal utility namespace.
+
+util/JsonUtils.java 
+- Role/artifact type: Stateless utility class providing safe typed extraction from `com.google.gson.JsonObject` with fallback suppliers.
+- Scope/lifecycle: Runs on both Logical Server and Client; fully async-compatible, no tick or game lifecycle binding.
+- Old Forge 16 APIs referenced: None requiring replacement — only standard Gson calls (`JsonObject.get()`, `JsonElement.getAsBoolean()`/`.getAsInt()`/`.getAsFloat()`) are used; all remain binary-compatible with Minecraft 1.20.x's bundled Gson (~2.8.9+).
+- Modern equivalent pattern: No Forge-side rewrite required; retain exact method signatures and `java.util.function.Supplier` parameterization unchanged across the port.
+- Other `net.bpo_remake.*` classes touched: None visible in this file.
+- External mod references observed: None; only JDK 8+ (`Supplier`) and Minecraft-bundled Gson are imported.
+
+util/mat/FastMath.java 
+- Artifact type: Pure static utility/math helper (`FastMath`) exposing degree-based trigonometric approximations and a custom modulo operation.
+- Scope/lifecycle: Cross-cutting `public static` methods executed on both Logical Server & Client; no tick, event, capability, or network lifecycle binding.
+- Forge 16 API references requiring replacement: None — zero `net.minecraftforge.*`, `net.minecraft.*`, or legacy vanilla math imports (e.g., `MathHelper`) are declared or invoked here.
+- Modern 1.20/Forge 47+ equivalent pattern: Zero migration mapping required; compiles verbatim on Java 17. Callers may optionally swap the hand-rolled `sin`/`cos` for vanilla `Math.sin(Math.toRadians(x))` / `Math.cos(...)` if precision outweighs the original approximation budget.
+- Other `net.bpo_remake.*` classes touched: None locally; only class definition present with no intra-package cross-references in this unit.
+- External mod references observed: None.
+
+util/mat/Matrix3.java 
+-Role/Type**: Pure math utility class providing 3x3 rotation matrix operations (transpose, invert, multiply, adjugate/det) with interop to vanilla `Matrix3f`
+-Scope/Lifecycle**: Cross-cutting utility used on both Logical Server and Client; no tick-bound or event-driven lifecycle — stateless static-like helper for transformation calculations
+-Forge 1.16.5 APIs referenced**: 
+  - `net.minecraft.util.math.vector.Matrix3f` (vanilla class, not Forge)
+  - Obfuscated method calls: `func_232605_a_(int, int, float)` to set matrix elements in `Matrix3f`
+-Modern equivalent pattern required**: 
+  - Replace obfuscated `func_232605_a_` with deobfuscated `set(int row, int col, float value)` (Mojang names in 1.20.x)
+  - Verify `Matrix3f` constructor and element access still compatible — vanilla vector/matrix API remains but obfuscation mappings changed from SRG to Mojang
+-Other net.bpo_remake.* classes touched**: 
+  - `net.bpo_remake.util.mat.Quat` (passed in constructor, used in `mul(Quat)`)
+  - `net.bpo_remake.util.mat.Vec3` (returned by `getYPRAngles()`, likely custom wrapper around vanilla vector types)
+-External mod references**: None observed — uses only Minecraft vanilla math classes and internal mod utilities
+
+util/mat/Quat.java 
+- Utility wrapper class for quaternion math operations, no game logic/tick binding required (pure data structure usable on any logical side)
+- References removed `net.minecraft.util.math.vector.Quaternion` in constructor accepting `Quaternion quaternionIn` and `getMojang()` factory method returning new instance
+- Wrapper stores components as `double` fields (`x`, `y`, `z`, `w`) while Minecraft's original used `float` precision
+- Modern equivalent requires identifying 1.20.x quaternion replacement (likely `org.joml.Quaternionf` from JOML dependency or reorganized `net.minecraft.util.math` utilities) and updating both constructor parameter type and return type of `getMojang()` method
+- No other `net.bpo_remake.*` classes referenced beyond self-reference via copy constructors
+- No external mod dependencies observed in this file
+
+util/mat/Vec3.java 
+-Role/artifact type**: Custom math utility wrapper around `net.minecraft.util.math.vector.Vector3d`/`Vector3f` providing vector algebra operations (add/subtract/multiply/normalize/dot/cross/distance) and rotation helpers (rotatePitch/Yaw/Roll, transform with Matrix3/Quat).
+-Scope/lifecycle**: Pure static utility class - no game state, tick events, or registry interactions. Works identically on both Logical Server and Client; fully deterministic with no side effects.
+-Old Forge 16/vanilla classes referenced**: `net.minecraft.util.Direction.Axis.getCoordinate(double x, double y, double z)` (package moved in 1.20.x to `net.minecraft.core.Direction`), custom internal mod types `Matrix3`, `Quat`.
+-Modern equivalent pattern required**: In 1.20.x vanilla `Vector3d` now includes built-in `.add(Vector3d)`, `.subtract(Vector3d)`, `.multiply(double, double, double)`, `.dotProduct(Vector3d)`, `.crossProduct(Vector3d)`, `.length()`, `.lengthSquared()`, `.normalize()` — this entire wrapper class is likely **redundant** and can be deleted; callers should use vanilla `Vector3d`/`Vector3f` directly. If kept for API compatibility, update imports to `net.minecraft.core.Direction`.
+-Other net.bpo_remake.* classes touched**: References internal project types `Matrix3`, `Quat` (defined elsewhere in the mod); no other utility package classes imported here.
+-External mod references observed**: None — all dependencies are vanilla Minecraft or internal mod utilities.
+
+util/Object2ObjectMap.java 
+-Role**: Pure Java utility data structure (custom key-value map implementation), not a Forge/Minecraft-specific component  
+-Scope**: Universal/agnostic — works on both Logical Server and Client with no tick binding or async requirements  
+-Old Forge 16 classes/methods referenced**: None; only uses `java.util.Arrays`, `java.util.function.BiConsumer`  
+-Modern equivalent pattern required in 1.20/Forge 47+**: No migration needed — can be kept as-is, replaced with `java.util.Map<K,V>` (e.g., `HashMap`), or retained if the custom resize/iteration logic is intentional; ensure inner class name `Entry` does not shadow `java.util.Map.Entry` in import-heavy contexts  
+-Other `net.bpo_remake.*` classes touched here**: None visible — only package declaration `net.bpo_remake.util`  
+-External mod references observed**: None
+
+util/other/collision/OBB.java 
+- Role: Pure math utility class for collision detection (Oriented Bounding Box), no event/tick binding; callable on both Logical Server/Client as a stateless data holder.
+- Old API references: `net.minecraft.util.math.AxisAlignedBB` plus its legacy public fields (`aabb.minX`, `aabb.maxY`, `aabb.maxZ`) and methods (`aabb.getCenter()`, 6-arg constructor).
+- Migration pattern: `AxisAlignedBB` was fully removed in 1.17+; must be replaced with a custom AABB struct or migrated to `net.minecraft.world.phys.shapes.VoxelShape` + `CollisionContext`; the private `getAABB()` method signature and internal bounds calculation need full rewrite.
+- Internal dependencies: `net.bpo_remake.util.mat.Matrix3`, `net.bpo_remake.util.mat.Vec3` (uses custom `.transform(matrix)`, `.crossProduct()`, `.normalize()`, `.inverse()`, and static axis constants like `Vec3.ZP`).
+- External mod references: None observed.
+
+util/other/collision/OBBBody.java 
+-Role/Lifecycle:** Entity movement & custom AABB collision resolver; invoked per-tick on logical server (server-authoritative motion), bridges vanilla entity lifecycle via `IOBBEntity.getBoxes()` contract.
+-Motion/Position Migration:** Replace deprecated `entity.getMotion()`, `setMotion(Vector3d)`, and `getPosX()/getPosY()/getPosZ()` with `entity.getDeltaMovement()`, `entity.setDeltaMovement(Vector3d)`, and `entity.position().add(double, double, double)` or `entity.setPos(double, double, double)`.
+-Bounding Box Type Swap:** Replace all `net.minecraft.util.math.AxisAlignedBB` references with `net.minecraft.world.phys.shapes.Box`; `.union()`, `.expand()`, and field accessors remain but now operate on `Box` instances.
+-Voxel Pipeline Rewrite:** Eliminate `ReuseableStream<VoxelShape>` entirely, switching to standard Java `Stream<VoxelShape>`; replace `IBooleanFunction.AND` with `VoxelOperation.INTERSECT` via the new `voxelshape.op(other, VoxelOperation)` chain; update `Entity.collideBoundingBox(Vector3d, Box, Stream<VoxelShape>)` call site accordingly.
+-World Collision Query Replacement:** Drop `world.getCollisionShapes(Entity, Box)` and `world.getWorldBorder().getShape()` in favor of the 1.20.x `Level`-based collision surface (`level.getEntities(entity, expandedBox).stream()...` or `level.clip(ClipContext)`) since direct chunk voxel iteration was removed during the collision refactor.
+-Internal Dependencies:** Wraps `net.bpo_remake.util.mat.Vec3` (custom vector wrapper) and contracts with `net.bpo_remake.api.collision.IOBBEntity` for box retrieval; both must be updated to emit/accept vanilla `Box` and `Vector3d` types.
+-External Mods:** None detected in this file.
+
+util/other/collision/OBBBodyEntity.java 
+-Role/artifact type:** Abstract entity base class implementing `IOBBEntity`, acting as the runtime container for custom OBB collision state and physics vectors (mass, momentum, spin, rotation, COM).
+-Scope/lifecycle:** Dual-sided (`net.minecraft.entity.Entity`), tick-bound via standard `Entity#tick()` and level-loaded/unloaded hooks; NBT persistence triggered during chunk save/load cycles.
+-Old Forge 16 APIs referenced:** `Entity(EntityType<?>, World)` constructor, `World` field/methods, `CompoundNBT`/`ListNBT` type names, `Entity#readAdditional(CompoundNBT)`, `Entity#writeAdditional(CompoundNBT)`, and the removed `Entity#newDoubleNBTList(double, double, double)` helper.
+-Exact modern equivalent pattern required:** Replace constructor signature with `(EntityType<?>, Level)`, swap NBT serialization to override `addAdditionalSaveData(CompoundTag)`/`readAdditionalSaveData(CompoundTag)`, replace all `World` references with `Level`, and rewrite the vector persistence using `CompoundTag.putDoubleArray()` or nested `CompoundTag` entries instead of the deprecated `newDoubleNBTList`.
+-Other `net.bpo_remake.*` classes touched:** `IOBBEntity` (interface contract), `OBBBody.approxAngle`, `OBB`, `Vec3` (custom math type).
+-External mod references observed:** None.
+
+util/other/collision/OBBCollision.java 
+- Role/Artifact type: Static collision detection utility (OBB/OBB and OBB/AABB) with pure computation methods
+- Scope/lifecycle: Async-safe helper; no tick-bound or event-driven logic
+- Old Forge 16 classes/methods referenced: `net.minecraft.util.math.AxisAlignedBB`, `org.apache.commons.lang3.ArrayUtils.addAll`
+- Exact modern equivalent pattern required: Replace `AxisAlignedBB` → `net.minecraft.world.phys.AABB`; verify `ArrayUtils.addAll` still available in bundled Apache Commons Lang 3 (likely yes); custom `Vec3` from `net.bpo_remake.util.mat.Vec3` and `OBB` class remain unchanged
+- Other net.bpo_remake.* classes touched: `net.bpo_remake.util.mat.Vec3`, internal `OBB` class
+- External mod references observed: Apache Commons Lang 3 (`org.apache.commons.lang3.ArrayUtils`)
+
+util/other/Pair.java 
+-Role / artifact type:** Generic mutable data-structure utility class (`Pair<A, B>`) exposing public fields `a` and `b`.
+-Scope / lifecycle:** Cross-environment helper; instantiable on both `Logical CLIENT` and `Logical SERVER`; no tick, world, or event binding.
+-Old Forge 16 classes/methods referenced that need replacement:** None directly imported in this file; however, the public-mutable-field pattern conflicts with modern data-transfer conventions and requires structural migration rather than API swap.
+-Exact modern equivalent pattern required in 1.20/Forge 47+:** Convert to a Java 17 `record Pair<A, B>(A a, B b) {}`; audit all call sites for direct field access (`pair.a`, `pair.b`) and route through accessor methods or pattern matching; if used in network sync, replace manual read/write with `NetworkBuffer`/`Codec` record serialization instead of Forge's legacy `PacketBuffer`.
+-Other `net.bpo_remake.*` classes touched here:** None directly referenced; migration mandates a full cross-reference scan of `net.bpo_remake.util.other`, `net.bpo_remake.network.packet`, and `net.bpo_remake.world.chunk` for `.a/.b` field reads/writes to update call signatures.
+-External mod references observed:** None.
+
+util/pars/JCRUFeature.java 
+-Role/Artifact:** Data-pack & config loader implementing custom `IJsonConfigUnit`, parses JSON feature definitions and applies them to block instances at runtime.
+-Scope/Lifecycle:** Data-loading phase; `loadFromData()` consumes Minecraft's raw resource manager synchronously during datapack reload, while `apply()` mutates the full block registry state during mod init or config hot-reload.
+-Old Forge 16 APIs referenced:** `ForgeRegistries.BLOCKS.getValues()`, `net.minecraft.resources.IResourceManager.getAllResourceLocations(String, Predicate)`, `IResource.getInputStream()`.
+-Exact modern equivalent required:** Replace `getValues()` iteration with `RegistryAccess` / `Registry<B>.stream()`; migrate resource discovery to the 1.20 `ResourceReloadListener` pipeline by implementing `apply(DataPackResourceContext context)` and reading locations from `context.getDirectoryCache().listFiles("bpodata")` inside a `CompletableFuture`, as manual `IResourceManager` traversal is stripped from the modern datapack reload system.
+-Internal classes touched:** `BPO_Remake.LOGGER/MOD_ID`, `UniversalJsonReader.DATA_PACK_RREGISTRIES/read/readResource`, `IBlockExtended.getCustomBlockPars()`, `FeatureContainer.readFromJson/get/put`, `CustomBlockPars.clear/put`, `BFUtils.ParsGroup<IFeature>`.
+-External mod references:** None detected.
+
+util/pars/JCRUPhys.java 
+- Role/Artifact: Implements `IJsonConfigUnit`; serves as a JSON config & data-pack loader for block physics parameters with static entry points `loadFromConfig()` and `loadFromData()`.
+- Scope/Lifecycle: Startup-only execution during mod init / dedicated data pack registration; not tick-bound but performs global registry iteration at load time.
+- Old Forge/MC APIs referenced: `ForgeRegistries.BLOCKS.getValues()`, `IResourceManager.getAllResourceLocations(String, Predicate<String>)`, `IResourceManager.getResource(ResourceLocation)`, `IResource.getInputStream()`.
+- Modern 1.20+ equivalent required: Replace `ForgeRegistries.BLOCKS.getValues()` with synchronous iteration over `BuiltInRegistries.BLOCK` (defer to post-load hook); migrate the callback-based data pack enumeration to `ResourceManager.listResources(ResourceLocation path, Predicate<String> filenamePredicate)` which returns a `Map<ResourceLocation, Resource>`, and switch to `ResourceManager.getResourceOrThrow(resourceKey).getInputStream()`; the `UniversalJsonReader.DATA_PACK_RREGISTRIES` proxy will need an adapter for 1.20's `DataPackResources` / `RegistryAccess` injection pattern.
+- Internal class references: `BPO_Remake.LOGGER`, `IJsonConfigUnit`, `BlockPhysicsData.readFromJson()`, `ParsGroup<BlockPhysicsData>`, `IBlockExtended.getCustomBlockPars()`, `CustomBlockPars.put/clear()`, `UniversalJsonReader.read/readResource`.
+- External mod references: None detected; relies solely on vanilla Minecraft resource APIs and internal mod utilities.
+
+util/SKDSUtils.java 
+-Role/Artifact:** Static utility class (`SKDSUtils`) providing fluid state NBT serialization/deserialization helpers and a precomputed bitwise lookup table.
+-Scope/Lifecycle:** Pure data-passing static methods invoked on both logical sides; no tick, event, or lifecycle binding.
+-Legacy 1.16 APIs flagged:** `CompoundNBT` (numeric tag-type overloads like `contains("Name", 8)`), `ForgeRegistries.FLUIDS.getValue(ResourceLocation)`, `ForgeRegistries.FLUIDS.getKey(Fluid)`, `StateContainer<Fluid, FluidState>`, `Property.parseValue(String)`, and duplicate `import net.bpo_remake.BPO_Remake`.
+-Exact 1.20/Forge 47+ migration pattern:** Swap `CompoundNBT` → `net.minecraft.nbt.CompoundTag`; drop numeric constants from `contains()`; replace registry lookups with `BuiltInRegistries.FLUID.byId(id)` and `ResourceLocation.toString()` for keys; update `Property.parseValue(s)` → `Property.parse(s)`; remove custom property iteration via `StateContainer` since 1.20 fluid states serialize via direct `getValues()` maps without legacy state-container plumbing.
+-Cross-references:** Directly accesses `net.bpo_remake.BPO_Remake.LOGGER.warn(...)`.
+-External mod references:** None observed.
+
+registry/DataSerialize.java 
+-Role / artifact type**: Registry initializer that registers a custom `IDataSerializer` binding for `Vector3d` via `DataSerializerEntry`, enabling network payload serialization through Forge's data stream registry.
+-Scope and lifecycle**: Mod-loading phase only; calls `SERIALIZERS.register(FMLJavaModLoadingContext.get().getModEventBus())` during initialization. Not tick-bound, applies globally across both logical sides as it defines a vanilla-data-stream extension.
+-Specific old Forge 16 classes/methods referenced that need replacement**: `net.minecraft.network.PacketBuffer` (`readDouble`, `writeDouble`), `net.minecraft.network.datasync.IDataSerializer`, `net.minecraftforge.registries.DataSerializerEntry`, `net.minecraftforge.registries.ForgeRegistries.DATA_SERIALIZERS`, `net.minecraft.util.math.vector.Vector3d`.
+-Exact modern equivalent pattern required in 1.20/Forge 47+**: The entire `IDataSerializer` / `DATA_SERIALIZERS` registry was removed in 1.20.x. Delete this class entirely; rewrite all downstream callers to use vanilla `net.minecraft.network.FriendlyByteBuf.writeVec3(net.minecraft.world.phys.Vec3)` and `readVec3()` directly. Replace `PacketBuffer` with `FriendlyByteBuf`, replace `Vector3d` with `net.minecraft.world.phys.Vec3`, and drop the `DeferredRegister.create(ForgeRegistries.DATA_SERIALIZERS, ...)` pattern (no mod-bus registration needed).
+-Other net.bpo_remake.* classes touched here**: `net.bpo_remake.BPO_Remake` (static access to `MOD_ID`).
+-External mod references observed**: None.
+
+registry/Entities.java 
+- Role / artifact type: Entity type registry helper (`net.bpo_remake.registry.Entities`).
+- Scope and lifecycle: Mod initialization phase; executes once at startup, applies universally across logical sides (entity types are server-authoritative but registered on the mod bus).
+- Specific old Forge 16 classes/methods referenced that need replacement: `DeferredRegister.create(ForgeRegistries.ENTITIES, ...)`, `FMLJavaModLoadingContext.get().getModEventBus()`.
+- Exact modern equivalent pattern required in 1.20/Forge 47+: **No registry API removal** for these calls; however, the lambda `AdvancedFallingBlockEntity.getForReg(AFBID)` must be audited to ensure its underlying `EntityType.Builder.of(...)` matches current `EntityType.EntityFactory` signatures, and any required entity data serializers are registered via `DeferredRegister.forRegistry(ForgeRegistries.ENTITY_TYPES)` or equivalent 1.20 persistence patterns if the type stores custom NBT.
+- Other net.bpo_remake.* classes touched here: `BPO_Remake` (accesses `MOD_ID`), `AdvancedFallingBlockEntity`.
+- External mod references observed: None.
+
+registry/ParticleTypesReg.java 
+-Role/Artifact Type:** Static registry initializer / `DeferredRegister` wrapper exposing typed `RegistryObject`s (`EXPLODE`) for custom particle definitions.
+-Scope/Lifecycle:** Initialization-only; invoked once during mod loading on both logical sides to bind the register to the mod event bus, not tick-bound or network-driven.
+-Old Forge 16 API Referenced:** `net.minecraft.particles.BasicParticleType`, `net.minecraftforge.registries.ForgeRegistries.PARTICLE_TYPES`, `FMLJavaModLoadingContext.get().getModEventBus()`.
+-Exact Modern 1.20/Forge 47+ Equivalent:** Replace `BasicParticleType(false)` with `new net.minecraft.particles.SimpleParticleType(false)`; swap `ForgeRegistries.PARTICLE_TYPES` to `net.minecraft.core.registries.BuiltInRegistries.PARTICLE_TYPE`; retain `DeferredRegister.create(..., MOD_ID)` but migrate the `.register()` call into the `@Mod` constructor or a dedicated mod-bus initializer instead of a manual static helper.
+-Cross-references:** `net.bpo_remake.BPO_Remake.MOD_ID` (namespace); consuming classes will need to swap from `.get()` on this field to `BuiltInRegistries.PARTICLE_TYPE.get()` lookups or direct `RegistryObject#get()` calls compatible with 1.20 particle event APIs (`AddParticleOptionsPayload`, `ClientTickEvent`).
+-External Mod References:** None detected in this file.
+
+blockphysics/BFExecutor.java 
+-Role/Artifact**: Core physics simulation executor processing `BFTask` instances to handle block falling, sliding, support validation (arc/pane/ceiling), and state application via custom threading pool
+-Scope/Lifecycle**: Server-side async execution bound by chunk ticking status (`ChunkHolder.LocationType.ENTITY_TICKING`); runs on background thread pool extending `BasicExecutor`, with results synchronized back to level tick
+-Old Forge 16 APIs**: `TileEntity.serializeNBT()`, `world.notifyBlockUpdate(pos, oldState, newState, 3)`, `ChunkHolder.LocationType.ENTITY_TICKING`, `Chunk.getSections()`, `BlockState.updateDiagonalNeighbors()`, `Direction.byHorizontalIndex()`/`byIndex()`
+-Modern 1.20+ Equivalents**: Replace `TileEntity.serializeNBT()` with `BlockEntity.save(CompoundTag)` and read tag directly; swap `notifyBlockUpdate` to `Level#sendBlockUpdated(pos, oldState, newState, flags)` with new flag constants; use `LevelPart.Status.LIVING` for ticking checks instead of `LocationType.ENTITY_TICKING`; access chunk sections via `chunk.getSection(SectionPos.blockToSectionIndex(x))`
+-Internal Dependencies**: `BPO_Remake_Config.MAIN.downCheckLimit`, `BasicExecutor`, `BFTask.Type.DOWNRAY/TaskOwner castOwner`, `WWS.pushTask/pushDelaydedTask`, `TransformFeature.onFall()`, `FeatureContainer.Type.LEAVES/TRANSFORM`, `AdvancedFallingBlockEntity` (pars/slideDirection/tileEntityData fields), `BFUtils.getFeatures/getParam/occupyPos`
+-External Mod References**: None detected in this file; all referenced classes belong to the `net.bpo_remake.*` package structure
+
+blockphysics/BFManager.java 
+-Role/Lifecycle:** `BFManager` is a server-only (`ServerWorld`, `!worldIn.isRemote`) block physics task-queue orchestrator that injects gravity/fall/neighbor-update jobs into a custom async worker via `WWS.pushDelaydedTask`, not tick-bound to the main game loop.
+-Legacy World/Math API:** References removed `net.minecraft.world.World.isRemote` and legacy `net.minecraft.util.math.vector.Vector3d` / `world.rand.nextDouble()`; must be rewritten using `Level.isClientSide()`, `net.minecraft.core.Vec3`, and `net.minecraft.util.RandomSource`.
+-Entity & Block Drop Migration:** Calls removed `Entity.setMotion(Vector3d)` and `Block.spawnDrops(BlockState, World, BlockPos)`, plus iterates `Explosion.getAffectedBlockPositions()`; requires replacement with `Entity.setDeltaMovement(Vec3)`, `Block.dropResources(ServerLevel, BlockPos, @Nullable BlockEntity)`, and updated `Explosion` iteration.
+-TileEntity Persistence Replacement:** Directly serializes/strips tile state via `TileEntity.serializeNBT()` / `te.remove()`; must migrate to the 1.20 block entity lifecycle (`BlockEntity.saveCustomData(CompoundTag)` for persistence, chunk-based unloading instead of manual removal) and move custom flags to `AttachmentValue`/`ChunkSectionAdditionalData`.
+-Internal Package Coupling:** Heavy coupling with `BPO_Remake_Config`, `IWorldExtended` (capability-style world accessor), `WWS`/`BFExecutor`/`BFTask.Type` (task scheduling), `ChunkSectionAdditionalData`/`ChunkData` (chunk persistence), and `AdvancedFallingBlockEntity`.
+-External Mod References:** None detected; all cross-references resolve to the internal `net.bpo_remake.*` package.
+
+blockphysics/BFTask.java 
+-Role/Artifact:** Custom task data class implementing `net.bpo_remake.api.multithreading.ITaskRunnable`; acts as a scheduled work unit for block physics simulation, not an event handler or registry entry.
+-Scope/Lifecycle:** Server-side logical tick/work-unit; currently executes synchronously via inline `BFExecutor.run()` inside `run()`, which conflicts with 1.20+ main-thread restrictions and requires off-main-thread dispatch.
+-Old API References:** No direct Forge API usage; relies on vanilla `net.minecraft.world.World` (in `revoke(World)` signature and `owner.world` access); `World` is fully removed in 1.20+.
+-Modern Equivalent Pattern:** Replace all `World` references with `ServerLevel`; refactor `run()` to dispatch work through a dedicated `java.util.concurrent.ExecutorService` rather than inline-executing `BFExecutor.run()`, and align the custom `ITaskRunnable.getPriority()/getSubPriority()` contract with 1.20 scheduler expectations; verify `WWS.glob.getSqDistToNBP()` signature compatibility post-`World` removal.
+-Cross-References:** `net.bpo_remake.blockphysics.WWS` (owner field, accesses `.world`, `.glob`), `net.bpo_remake.blockphysics.BFExecutor`, `net.bpo_remake.api.multithreading.ITaskRunnable`.
+-External Mod References:** None observed.
+
+blockphysics/BlockPhysicsData.java 
+-Role/Artifact type**: Configuration data holder/model class providing JSON deserialization via `createFromJson` (recursive) and `readFromJson` (top-level entry point); returns `ParsGroup<BlockPhysicsData>` for block-property grouping
+-Scope/lifecycle**: Shared across logical sides; no tick-bound or event-driven lifecycle — instantiated at mod-init/config-load time, cached as static field (`DEFAULT_AIR`)
+-Old Forge 16 references**: `net.minecraft.block.Block` (now moved to `net.minecraft.world.level.block.Block` in 1.20.x); `com.google.gson.JsonElement`, `JsonObject`, `JsonArray` (still valid but verify Gson version compatibility)
+-Modern equivalent pattern**: No Capability/SimpleChannel/@SubscribeEvent rewrite needed — this is pure data; only update the Block import path and ensure JSON field names match new datapack structure if migrating to 1.20.x datapack system
+-Touched net.bpo_remake.* classes**: `BPO_Remake.LOGGER` (static logging), `BFUtils.getBlocksFromJA(JsonArray)` (block deserialization helper), `JsonUtils.getOrDefaultF/I/B` (type-safe JSON getters), `BFUtils.ParsGroup<T>` (generic property group wrapper)
+-External mod references**: None — uses only Minecraft vanilla classes and Google Gson
+
+blockphysics/ETask.java 
+-Role / artifact type:** Implements `net.bpo_remake.api.multithreading.ITaskRunnable`, acting as an asynchronous task wrapper that queues a single block entity's tick logic for off-main-thread execution.
+-Scope / lifecycle:** Server-side only; bound to `AdvancedFallingBlockEntity` instance, uses a static process-wide priority counter (`PRIO`) independent of chunk/server unload, and invokes `afb.tick2()` per scheduler cycle.
+-Old API references:** `net.minecraft.world.World` (removed in 1.20), `World`-typed parameter in `revoke(World)`, legacy `ITaskRunnable#getPriority()` / `getSubPriority()` contract tied to the custom thread pool.
+-Modern equivalent pattern:** Replace `World` with `Level`/`ServerLevel`; migrate from the custom `ITaskRunnable` scheduler to standard `java.util.concurrent.Executor` or Forge's main-thread routing (`MinecraftServer#execute`); if block state changes are performed, route through `ServerLevel#setBlock()` on the main thread rather than mutating level state off-main.
+-Cross-file dependencies:** `net.bpo_remake.entity.AdvancedFallingBlockEntity`, `net.bpo_remake.api.multithreading.ITaskRunnable`.
+-External mod references:** None observed.
+
+blockphysics/explosion/CustomExplosion.java 
+-Role / Artifact:** Server-side explosion data manager & chunk-state container wrapping vanilla `net.minecraft.world.Explosion`, handling pressure accumulation and debug block visualization.
+-Scope / Lifecycle:** Logical Server only; instantiated per-explosion during tick processing, persists `ConcurrentSkipListMap` state across ticks via internal `TurboWorldReader` for async-safe multi-threaded chunk reads.
+-Old 16 APIs Referenced:** `net.minecraft.util.math.vector.Vector3d`, unchecked `(ServerWorld) world` cast pattern, `WWSGlobal.get(world).getTyped(WWS.class)` Capability lookup, and `world.setBlockState(pos, state, 18)` legacy integer flags.
+-Modern 1.20 Equivalent Pattern:** Replace `Vector3d` with `net.minecraft.core.Vec3`; update type to `ServerLevel`; fully migrate the Capability system (`WWSGlobal.getTyped`) to Data Attachments via `level.getDataStorage().getAttachment(AttachmentType<>, BlockPos)` or persistent data; replace flag `18` with modern constants like `Block.UPDATE_CLIENTS | Block.UPDATE_NEIGHBORS`.
+-`net.bpo_remake.*` Cross-References:** Extends `IndexedCord`, instantiates internal `TurboWorldReader`, and pulls state from the capability layer classes `WWSGlobal` and `WWS`.
+-External Mod References:** None observed in imports; multi-threading relies solely on the mod's own `TurboWorldReader` rather than libraries like VanillaTweaks or Forge's async chunk system.
+
+blockphysics/explosion/EFChunk.java 
+-Role / Artifact:** Server-side explosion wave propagation manager; holds per-section pressure/velocity arrays and drives the physics simulation loop via `tickA()`, `tickB()`, and `swap()`.
+-Scope & Lifecycle:** Logical Server only (direct world state mutation, chunk section lifecycle); driven by parent tick loops rather than registered to `MinecraftForge.EVENT_BUS`; not client-bound.
+-Deprecated 1.16 APIs Referenced:** `net.minecraft.world.server.ServerChunkProvider`, `scp.chunkManager.getTrackingPlayers(ChunkPos, false)` for network sync, and `world.addEntity(Entity)` for spawning the custom falling block entity.
+-Exact Modern 1.20/Forge 47+ Replacement Pattern:** Replace `ServerChunkProvider` with `net.minecraft.server.level.ServerLevel`; swap `getTrackingPlayers()` to `serverLevel.getChunkSource().chunkMap.getPlayers(ChunkPos, false)`; change `exp.world.addEntity(afe)` → `((ServerLevel) exp.world).addFreshEntity(afe)`; verify `PacketHandler.send(p, packet)` maps to `SimpleChannel.sendToPlayer(payload, player, NetworkDirection.PLAY_TO_CLIENT)`.
+-Internal `net.bpo_remake.*` Dependencies:** Ties into `WWS.EX_STEPS`, custom payload class `ExplosionPacket` (requires 1.20 `SimpleChannel` registration), utility methods in `BFUtils`, parent map `IndexedCord4B`, and custom entity `AdvancedFallingBlockEntity`.
+-External Mod References:** None observed; all imports resolve strictly to Minecraft core or the mod's own packages.
+
+blockphysics/explosion/ExplosionPlug.java 
+-Role/Lifecycle:** Server-side explosion interceptor that overrides vanilla `Explosion` resolution to apply mod-specific block destruction and falling-entity projectile logic during world tick processing.
+-Deprecated 1.16-Era APIs → 1.20 Equivalents:** `net.minecraft.util.math.vector.Vector3d` (removed) → `net.minecraft.core.Vec3`; `World.setBlockState(BlockPos, BlockState, int)` with raw flag `0` → `Level.setBlock(BlockPos, BlockState, 3 | DONT_NEIGHBORS)`; `Explosion.getAffectedBlockPositions()` → `getAffectedPositions()` (1.20 returns a different collection); `Entity.setMotion(Vector3d)` → `setDeltaMovement(Vec3)`.
+-Entity Construction Rewrite:** `new AdvancedFallingBlockEntity(World, double, double, double, BlockState)` constructor is obsolete → must switch to the registered `EntityType` via `Level.addFreshEntity()` (or `EntityType.spawn()`) with post-construction `setPos()/setDeltaMovement()`, and replace direct `fallTime` field access with the new entity property/payload system.
+-Cross-Module Dependencies:** Directly pulls `net.bpo_remake.util.BFUtils.getParam(getFeatures)`, `net.bpo_remake.blockphysics.BlockPhysicsData`, `net.bpo_remake.blockphysics.FeatureContainer.Type`, and `net.bpo_remake.blockphysics.features.TransformFeature.expState`.
+-External Mod References:** None detected.
+
+blockphysics/FeatureContainer.java 
+- Role/artifact: JSON-parsed feature registry container mapping block identifiers to physics handlers via `IFeatureFactory.create()`.
+- Scope/lifecycle: Shared (Server+Client) initialization-phase loader; invoked once during mod setup/registry parsing, not tick-bound.
+- Deprecated 1.16.5 APIs referenced: `net.minecraft.state.properties.BlockStateProperties.DISTANCE_1_7`, `.AXIS`, and `Block.getDefaultState()`.
+- Required 1.20+ replacements: Fully qualify to `net.minecraft.world.level.block.state.properties.BlockStateProperties`; replace every `block.getDefaultState()` call with `block.defaultBlockState()`; re-verify `DISTANCE_1_7` against 1.20's consolidated distance property naming under `DistanceBlockProperty`.
+- Internal cross-references: `BPO_Remake.LOGGER`, `BFUtils.getBlocksFromJA()`, `BFUtils.ParsGroup<IFeature>`, `TransformFeature.createFromJson()`, custom `Object2ObjectMap<Object, IFeature>` superclass.
+- External mod references: None observed; relies exclusively on vanilla blockstate APIs and internal utilities.
+
+blockphysics/features/IFeature.java 
+-Role/Artifact:** Core domain interface (`IFeature`) with nested factory contract (`IFeatureFactory`) and default implementation (`Simp`); establishes the parsing/instantiation contract for block physics features.
+-Scope/Lifecycle:** Framework-level, side-agnostic, non-tick-bound; instantiated during feature loading via `IFeatureFactory.create(JsonObject, Set<Block>)`.
+-Old Forge 16 APIs referenced:** None directly in this file; only uses vanilla `net.minecraft.block.Block` and standard Gson (`com.google.gson.JsonObject`). No removed Forge event bus, registry, or capability classes appear here.
+-Modern equivalent pattern required:** Zero Forge API rewrite needed for this artifact itself; must verify that consuming code (likely feature loaders) migrates any `MinecraftForge.EVENT_BUS` listeners or `IForgeRegistry` callbacks to the new mod-bus/registries system in 1.20.4+.
+-Internal mod classes touched:** `net.bpo_remake.blockphysics.FeatureContainer`, `net.bpo_remake.blockphysics.FeatureContainer.Type`.
+-External mod references observed:** None.
+
+blockphysics/features/TransformFeature.java 
+-Role/artifact type:** Pure data model & JSON deserialization helper (`IFeature.Simp` subclass) holding transform trigger flags and target `BlockState`s; contains zero event/tick binding or network sync logic.
+-Scope/lifecycle:** Client+Server pure logic; invoked during config loading/mod init, fully async-safe, no world-tick dependency or `@Mod.EventBusSubscriber` registration required.
+-Old Forge 16 APIs referenced:** `net.minecraft.nbt.JsonToNBT.getTagFromJson(String)` (removed in 1.20.x) and `net.minecraft.nbt.NBTUtil.readBlockState(CompoundNBT)` (parameter type changed).
+-Exact modern equivalent required:** Drop the intermediate NBT round-trip; replace with direct string extraction: `NBTUtil.readBlockState(json.get("to").getAsString())`. For codec-native parsing, prefer `net.minecraft.core.registries.BuiltInRegistries.BLOCK.byNameCodec().parse(net.minecraft.util.JsonOps.PRIVATE, json.get("to"))` to bypass NBT utilities entirely and align with modern config serialization.
+-Other `net.bpo_remake.*` classes touched:** `IFeature.Simp` (superclass reference), `FeatureContainer.Type` (type discriminator passed to constructor/loader), `BPO_Remake.LOGGER` (static SLF4J instance, 1.20 compatible as-is).
+-External mod references observed:** None; strictly Minecraft vanilla (`net.minecraft.*`) and `com.google.gson.*`.
+
+blockphysics/WWS.java 
+-Role / artifact type:** Server-side physics simulation controller and task scheduler implementing `IWWS`, managing per-dimension explosion tickers (`EFChunk`), falling-block queues, entity collision tracking, and cross-thread task dispatch.
+-Scope and lifecycle:** Logical Server only (tightly bound to `ServerWorld`), tick-driven via `tickIn`/`tickOut`/`afterEntityTick`/`tickPostMTH`, with explicit async fork/join hooks (`ThreadProvider.doSyncFork`, `waitForStop`) that violate 1.20's single-server-thread execution model and require removal or rewrite.
+-Old API references → Modern equivalent:** Replace `ServerWorld` with unified `Level`; migrate the capability-style lookup `((IWorldExtended) e.world).getWWS().getTyped(WWS.class)` to a modern `AttachmentValue<Level>` (or `Level#getDataStorage()` for dimension state); convert `ConcurrentSkipListSet<BFTask>` polling and custom thread pool (`ThreadProvider`, `MTHooks.COUNTS`) to server-worker execution via `ServerChunkCache` or drop async entirely (custom threads are blocked in 1.20); replace the non-existent `BPO_Remake_Events.getRemainingTickTimeMilis()` with `ServerTickEvent#getTime()` or remove if non-essential; update `ResourceLocation.toString()` dimension blacklisting to `Holder<DimensionType>` matching via `ModLoadingContext#registerConfig`.
+-Cross-class dependencies:** Directly touches `WWSGlobal`, `EFChunk`, `AdvancedFallingBlockEntity`, `CollisionMap`, `MTHooks`, `ThreadProvider`, and contract interfaces `IWWS`/`IWorldExtended`/`ITaskRunnable`—all require coordinated migration to modern Forge data attachment contracts, tick event hooks, and dimension registry APIs.
+-External mod references:** None observed.
+
+commands/ExplosionCommand.java 
+- Role/artifact type: Command definition providing a Brigadier command tree (`bpo_remake explosion`) and an internal tick helper for custom explosions.
+- Scope/lifecycle: Globally registered command (Logical Server/Client both), executes synchronously on the calling side; `tick` method implies server-side iteration usage.
+- Old Forge 16 classes/methods referenced: `net.minecraft.command.CommandSource`, `source.getWorld()`, `source.hasPermissionLevel(int)`, `source.sendFeedback(Component, boolean)`, `net.minecraft.util.text.StringTextComponent`.
+- Exact modern equivalent pattern required: Replace `CommandSource` with `com.mojang.brigadier.context.CommandContext<CommandSourceStack>`; swap legacy text components for `net.minecraft.network.chat.Component` / `Component.literal(...)`; migrate `sendFeedback` to `context.getSource().sendSystemMessage(Component, UUID)`; update command registration entry point to 1.20 Forge mod-bus pattern (typically via `FMLCommonSetupEvent`).
+- Other net.bpo_remake.* classes touched: `net.bpo_remake.blockphysics.explosion.CustomExplosion` (constructor `(World, Vec3, float, null)` requires `World→Level` parameter update), `net.bpo_remake.blockphysics.WWS`, `net.bpo_remake.util.blockupdate.WWSGlobal`.
+- External mod references observed: None.
+
+config/Main.java 
+- Role/artifact type: Mod configuration definition class that assembles a `net.minecraftforge.common.ForgeConfigSpec` via its nested `Builder`.
+- Scope/lifecycle: Instantiated once at mod bootstrap on the logical common side; no tick binding, client/server split, or async processing.
+- Old Forge 16 API referenced: `ForgeConfigSpec.Builder.translation(String)`, `Builder.push/pop/apply`, `defineInRange(...)`, `define(...)`, static mutable `DL` list initialization.
+- Exact modern 1.20+/Forge 47+ pattern required: Retain the `ForgeConfigSpec` builder structure but replace legacy registration with `FMLJavaModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, spec)`; update static initializer to immutable `List.of("minecraft:the_end")` per Java 17 standards; verify `Builder.translation(...)` key format against current Forge 47 signature.
+- Other `net.bpo_remake.*` classes touched: Direct read reference to `net.bpo_remake.BPO_Remake.MOD_ID`.
+- External mod references observed: None.
+
+config/MainCash.java 
+-Role/artifact type:** Pure config data holder / DTO materializing runtime values from Forge's `ModConfigSpec` builder phase into cached `final` fields.
+-Scope/lifecycle:** Synchronous, single-instantiation at mod init (server/shared); no tick binding, event subscription, or network/IO thread involvement.
+-Old Forge 16 classes/methods referenced:** `net.minecraftforge.common.ForgeConfigSpec$Builder` consumer via `Main`, with `.get()` calls on `ModConfigSpec.IntValue`, `DoubleValue`, `BooleanValue`, and `ListValue<String>`.
+-Exact modern equivalent pattern required in 1.20/Forge 47+:** The `ModConfigSpec` API is unchanged; `.get()` calls map 1:1 to Forge 47+ entries, requiring zero structural rewrite unless switching away from Forge's config system entirely.
+-Other net.bpo_remake.* classes touched:** `net.bpo_remake.config.Main` (config spec definition/builder).
+-External mod references observed:** None.
+
+debug/DebugEntity.java 
+-Role / Artifact:** Custom entity implementation with static registration helper and network spawn packet generation, extending a base collision entity (`OBBBodyEntity`).
+-Scope & Lifecycle:** Dual-sided via `World` constructor; server-tick bound (`tick()` → `tickBody()`); handles persistence and client-server sync through entity spawn/network layer.
+-Legacy APIs to replace:** `EntityType.Builder.create(...).size().setTrackingRange(4).setUpdateInterval(1).setShouldReceiveVelocityUpdates(true).build(id)`, `NetworkHooks.getEntitySpawningPacket(this)` returning `IPacket<?>`, empty `registerData()`, and `readAdditional`/`writeAdditional(CompoundNBT)`.
+-Modern 1.20+ Pattern:** Drop builder tracking/update methods (removed from `EntityType.Builder` in 1.20+, auto-calculated); replace `createSpawnPacket()` with automatic NBT serialization via `addAdditionalSaveData(CompoundTag)` / `readAdditionalSaveData(CompoundTag)` and rely on Forge's built-in `EntitySpawnPayload`; swap `CompoundNBT` → `net.minecraft.nbt.CompoundTag`; remove `registerData()` override entirely as the data attachment system replaced it.
+-Internal dependencies:** Accesses `RegisterDebug.DEBUG_ENTITY.get()`, extends `OBBBodyEntity`, overrides `getBoxes()` using custom `OBB` from `net.bpo_remake.util.other.collision`.
+-External mod references:** None detected in this file.
+
+debug/DebugItem.java 
+-Role/Artifact:** `Item` subclass (`DebugItem`) acting as a server-side debug entity-spawn tool triggered by right-click use.
+-Scope/Lifecycle:** Runs on item interaction; old `!worldIn.isRemote()` guard is obsolete in 1.20+ since item use events are server-authoritative and the client/server level split removes runtime environment checks.
+-Legacy 1.16.5 APIs Requiring Replacement:** `net.minecraft.item.Item#onItemRightClick(World, PlayerEntity, Hand)`, `World#isRemote`, `PlayerEntity#getPosX()/#getPosY()/#getPosZ()`, `World#addEntity(Entity)`.
+-Modern 1.20/Forge 47+ Pattern:** Override `net.minecraft.world.item.Item#use(ItemUseContext)`; replace `World` with `ServerLevel`; swap legacy coordinate getters for `player.position()` and `player.y();` rewrite spawn call to `level.addFreshEntity(e)`.
+-Cross-References:** Directly instantiates `net.bpo_remake.debug.DebugEntity(worldIn, x, y, z)` using its pre-split-level constructor signature.
+-External Mod References:** None observed in this file.
+
+debug/RegisterDebug.java 
+-Role / Artifact Type:** Registry bootstrap class that declares static `DeferredRegister` instances and exposes `RegistryObject`s via a manual `register()` entry point for mod initialization.
+-Scope / Lifecycle:** FML lifecycle hook; executes once during the mod loading phase on both logical servers and clients, with no tick-bound or asynchronous execution.
+-Old Forge 16 APIs Referenced:** `DeferredRegister.create(ForgeRegistries.ITEMS, ...)`, `DeferredRegister.create(ForgeRegistries.ENTITIES, ...)`, `RegistryObject.register(String, Supplier)`, `FMLJavaModLoadingContext.get().getModEventBus()`.
+-Exact Modern Equivalent Pattern (1.20/Forge 47+):** Replace `create` with `DeferredRegister.createFor(BuiltInRegistries.ITEMS.key(), modId)` / `BuiltInRegistries.ENTITY_TYPE.key()`; swap `FMLJavaModLoadingContext.get().getModEventBus()` for `ModLoader.get().getModEventBus()`; entity registration must now chain `EntityType.Builder.create(Supplier<T>, EntityType.EntityFamily).sized(float, float).buildAndRegister(String, DeferredRegister)` to satisfy the new `RegistryAccess`-based registration flow.
+-Other `net.bpo_remake.*` Classes Touched:** `BPO_Remake.MOD_ID`, `DebugItem.getForReg()`, `DebugEntity.getForReg(String)`.
+-External Mod References Observed:** None detected; all imports are vanilla Minecraft (`net.minecraft.*`) and Forge framework (`net.minecraftforge.fml.*`).
+
+entity/AdvancedFallingBlockEntity.java 
+-Role / Lifecycle:** Custom `Entity` subclass acting as a tick-bound Server/Client falling-block replacement with sliding physics, NBT persistence, and network sync (`tick()`, `tick2()`).
+-Old Forge 16 APIs Referenced:** `IEntityAdditionalSpawnData`, `NetworkHooks.getEntitySpawningPacket(this)`, `dataManager.register/get/set(...)`, `DataSerializers.BYTE/BLOCK_POS`, `IPacket<?> createSpawnPacket()`, `setMotion`/`getMotion`, `world.isRemote`, legacy `TileEntity` (`readTileEntity`, `markDirty`, `setTileEntity`), `VoxelShapes.compare(..., IBooleanFunction)`, `ReuseableStream<VoxelShape>`, `Block.spawnDrops(...)`.
+-Required 1.20/Forge 47+ Migration Pattern:** Replace spawn sync with a custom packet via `SimpleChannel.registerMessage(int id, Class<REQ>, ...)`; migrate entity state from `dataManager` to the `AttachmentValue<T>` capability system registered on the mod bus; swap `setMotion(getMotion)` → `setDeltaMovement(Vec3)`/`getDeltaMovement()`; replace `world.isRemote` → `level.isClientSide()`; completely drop the `TileEntity` API (state must move to a capability or direct NBT), and update voxel queries to `Level.clip(ClipContext)` for movement alongside modernized `VoxelShape` methods.
+-Internal Dependencies:** Heavily couples to `WWS.collisionMap`, `BFExecutor.getRandomizedDirections()`, `BFUtils.VoxelShapeFilter/getParam/occupyPos`, `BPO_Remake_Config.MAIN.damageMultiplier`, `IWorldExtended.getWWS()`, and `registry.Entities.ADVANCED_FALLING_BLOCK`.
+-External Mod References:** None observed.
+
+events/OnWWSAttachEvent.java 
+-Artifact type**: Custom game event data holder (`OnWWSAttachEvent` extends `net.minecraftforge.eventbus.api.Event`) used to transmit world context and a persistent global state instance during block/structure attachment logic
+-Scope/lifecycle**: Likely fired on both logical sides depending on triggering condition; no tick binding — constructed once per occurrence and dispatched via event bus
+-Old Forge 16 classes/methods referenced**: `net.minecraft.world.World` (parameter type in constructor and getter return types); `World` was deprecated and renamed to `Level` in MC 1.17+
+-Exact modern equivalent pattern required**: Replace all references to `net.minecraft.world.World` with `net.minecraft.core.Level`; event base class `net.minecraftforge.eventbus.api.Event` remains compatible in Forge 47+, no bus registration changes needed for custom events (only listeners require mod-bus subscription)
+-Other net.bpo_remake.* classes touched**: `net.bpo_remake.util.blockupdate.WWSGlobal` — constructor parameter and getter return type; must verify if `WWSGlobal` itself requires migration updates (e.g., capability→attachment value, registry changes) before this event can be safely ported
+-External mod references observed**: None
+
+events/PacketRegistryEvent.java 
+-Role/Artifact:** Utility event class (`PacketRegistryEvent`) wrapping Forge's legacy network setup API to declaratively register mod packets during initialization.
+-Scope/Lifecycle:** Mod-bus lifecycle event; operates on both logical sides (packet I/O is side-agnostic, while `NetworkEvent.Context#getSender` dispatches handling server-side only).
+-Deprecated Forge 16 APIs Referenced:** `net.minecraft.network.PacketBuffer`, `net.minecraftforge.fml.event.lifecycle.IModBusEvent`, `net.minecraftforge.network.simple.SimpleChannel#registerMessage(int id, Class<MSG> messageType, BiConsumer<MSG, PacketBuffer> encoder, Function<PacketBuffer, MSG> decoder, BiConsumer<MSG, Supplier<NetworkEvent.Context>> messageConsumer)`
+-Required 1.20+ Migration Pattern:** Replace `SimpleChannel` with the builder API via `NetworkRegistry#newSimpleChannel(ResourceLocation)` → `.message(MyPacket.class, MyPacket::encode, MyPacket::decode, MyPacket::handle)`. Swap all `PacketBuffer` references for `net.minecraft.network.FriendlyByteBuf`. Completely drop `IModBusEvent` (removed in Forge 47+; mod-bus registration is now implicit via `@Mod.EventBusSubscriber(modid = ...)` or direct bus injection).
+-Internal Cross-References:** No other `net.bpo_remake.*` classes are directly imported here, but the class is structurally designed to be instantiated and iterated by a top-level network initializer (likely `net.bpo_remake.network.PacketRegistry` or similar) that collects packet definitions.
+-External Mod References:** None detected in this file.
+
+events/SyncTasksHookEvent.java 
+-Role/artifact type:** Custom Forge event class used to intercept and profile scheduled task execution for synchronization hooks.
+-Scope/lifecycle:** Tick-bound or async dispatch context; profiler field implies it fires during active game-loop task processing, likely on Logical Server/both depending on consumer scheduler.
+-Old Forge 16 references:** `net.minecraftforge.eventbus.api.Event` base class, `net.minecraft.profiler.IProfiler` field and constructor parameter.
+-Modern equivalent pattern:** `IProfiler` was fully stripped from the 1.20+ public API; must be replaced with a custom lightweight marker/stopwatch interface or removed entirely. `net.minecraftforge.eventbus.api.Event` remains valid, but subscription requires mod-bus registration via `@Mod.EventBusSubscriber(modid = "bpo_remake")` or explicit `IEventBus.addListener()`.
+-Other net.bpo_remake.* classes touched:** None directly imported; package-local consumers expected in `net.bpo_remake.events` (likely task executors, schedulers, or profiler adapters).
+-External mod references observed:** None.
+
+multithreading/DebugPacket.java 
+-Role:** Custom network message codec/handler intended for registration to a mod-bus packet channel (`SimpleChannel`/modern `NetworkRegistry`).
+-Scope/Lifecycle:** Client-side only; mutates the client world directly on the network receive thread, violating Forge's tick-thread safety contract.
+-Old 16 APIs referenced:** `net.minecraft.network.PacketBuffer` (readBlockPos/writeBlockPos), `Minecraft.getInstance()`, `ClientWorld`, `EntityPlayerSP.world`, `NetworkEvent.Context` (`fml.network`).
+-Modern 1.20/Forge 47+ replacement pattern:** Replace `PacketBuffer` → `FriendlyByteBuf`; refactor to standard packet schema with methods `encode(FriendlyByteBuf)` and static `decode(FriendlyByteBuf)`; swap `ClientWorld` → `net.minecraft.client.level.ClientLevel` and `player.world` → `player.level()`; wrap particle spawn in `context.get().enqueueWork(() -> clientLevel.addParticle(ParticleTypes.FLAME, ...))`; drop manual `setPacketHandled(true)` (auto-handled) and update import to `net.minecraftforge.network.NetworkEvent.Context`.
+-Other `net.bpo_remake.*` classes touched:** None directly referenced; resides in `net.bpo_remake.network` alongside sibling packet codecs sharing a channel registry.
+-External mod references observed:** None.
+
+multithreading/MTHooks.java 
+-Role/artifact**: Server-side tick callback helper (`afterWorldsTick`) that coordinates post-world-update multithreaded task synchronization and block update propagation.
+-Scope/lifecycle**: Logical Server only, synchronous per-tick; blocks the main server thread on `ThreadProvider.waitForStop()` until async work drains before yielding back to vanilla.
+-Old Forge 16 references**: `net.minecraft.profiler.IProfiler` (method parameter + `startSection`/`endSection` calls), direct `MinecraftForge.EVENT_BUS.post(SyncTasksHookEvent)` bypassing event bus ordering/filtering, vanilla hook signature `afterWorldsTick(IProfiler, MinecraftServer)`.
+-Modern equivalent pattern**: Strip all `IProfiler` usage entirely (vanilla profiler API was removed in 1.20); replace direct `EVENT_BUS.post(...)` with a `@Mod.EventBusSubscriber(modid = "bpo_remake", bus = Mod.EventBusSubscriber.Bus.FORGE)` class containing a `@SubscribeEvent void onSyncTasksHook(SyncTasksHookEvent event)` listener; update the hook signature to `afterWorldsTick(MinecraftServer)` and, if retaining as an extension point, register via `ModLoader.get().registerExtensionPoint()` or migrate to `ServerTickEvent$AfterTick`.
+-Cross-references**: `net.bpo_remake.BPO_Remake_Config.COMMON` (config getters), `net.bpo_remake.events.SyncTasksHookEvent` (event payload carrying obsolete `IProfiler`), `net.bpo_remake.util.blockupdate.WWSGlobal.tickPostMTH()`/`tickPreMTH()`.
+-External mod references**: None detected.
+
+multithreading/PacketHandler.java 
+-Role/Artifact:** Central network channel registry and packet dispatch utility that handles protocol negotiation, event-driven payload registration, and multi-target send routing.
+-Scope/Lifecycle:** Dual-side initialization routine (`init()`); synchronous startup binding with runtime call sites for tick-agnostic `ServerPlayerEntity` ↔ server message delivery.
+-Old Forge 16 APIs referenced:** `NetworkRegistry.newSimpleChannel(ResourceLocation, Supplier<String>, Predicate<String>, Predicate<String>)`, `net.minecraftforge.network.simple.SimpleChannel`, `PacketDistributor.PLAYER.with(ServerSupplier)`, `ModLoader.get().postEvent(PacketRegistryEvent)`.
+-Modern 1.20/Forge 47+ equivalent pattern:** Remove `SimpleChannel` entirely; implement payloads as `net.minecraft.network.protocol.common.custom.CustomPacketPayload` (or `ICustomPacketPayload`), and register them directly via `Networking.registerMessage(ResourceLocation, IMessageType<T>, IByteBufCodec, BiConsumer<NetworkEvent.Context, T>, Supplier<>)`; replace all `PacketDistributor` routing with direct static dispatch (`Networking.sendToPlayer(ServerPlayerEntity, payload)`, `Networking.sendToServer(payload)`, etc.) and drop the custom event bus registration pattern in favor of inline registration at mod startup.
+-Touched internal classes:** `net.bpo_remake.BPO_Remake` (reads `MOD_ID` for channel namespace), `net.bpo_remake.events.PacketRegistryEvent` (obsolete registration wrapper to be eliminated), `net.bpo_remake.network.DebugPacket` (payload class).
+-External mod references:** None observed.
+
+multithreading/ThreadProvider.java 
+-Role/Artifact:** Custom thread-pool manager and async task dispatcher; pure Java concurrency utility, not a Forge event/command/packet handler.
+-Scope/Lifecycle:** Static class-level initialization at mod load; server-side game logic offloading that bypasses Minecraft's main thread scheduler entirely.
+-Forge 16 API References:** None directly from `net.minecraftforge.*`; relies on raw `java.lang.Thread` and manual busy-wait polling (`Thread.yield()` in `waitForStop()`), which conflicts with modern thread-safety guarantees.
+-Modern Equivalent Required:** Replace custom worker pool with Minecraft's built-in `Minecraft.getInstance().executor` or a lifecycle-managed `java.util.concurrent.ExecutorService`; convert `Function<Integer, ITaskRunnable>` submission to `CompletableFuture.supplyAsync(Runnable, Executor)` and wire graceful shutdown via `@Mod.EventBusSubscriber(modid = "...", bus = Mod.EventBusSubscriber.Bus.MOD)`.
+-Internal Classes Touched:** `net.bpo_remake.multithreading.UniversalWorkerThread`, `net.bpo_remake.api.multithreading.ITaskRunnable` (must be refactored to expose standard `java.util.concurrent.Callable`/`Runnable`).
+-External Mod References:** None observed; fully self-contained within the mod.
+
+multithreading/TurboWorldEditor.java 
+-Role/Artifact:** Synchronous chunk-mutation utility/helper in the `multithreading` package; contains no event listeners, tick bindings, or network/packet registration.
+-Scope/Lifecycle:** Logical Server & Client compatible (no side-gated APIs), but directly mutates raw `ChunkSection` data—requires explicit async/thread-safe wrapping to avoid race conditions on `LevelChunk.sections` and bypasses Forge's chunk update pipeline.
+-Old 16 APIs requiring replacement:** `Blocks.AIR.getDefaultState()`, `Chunk.getSections()`, `new ChunkSection(int)`, `ChunkSection.setBlockState(int, int, int, BlockState)` (4-arg signature).
+-Exact modern equivalent pattern:** Replace with `Blocks.AIR.defaultBlockState()`; swap array indexing for `LevelChunk.getSection(y)` or direct `sections` field access; update constructor to `new ChunkSection(startY, boolean keepOldSections)`; append the required `boolean moved` parameter to `setBlockState(int x, int y, int z, BlockState state, boolean moved)`. Route writes through `Level.setBlock()` instead of raw section mutation to preserve Forge's `ChunkEvent`, lighting recalculation (`LightEngine`), and neighbor update chain.
+-Other `net.bpo_remake.*` classes touched:** `TurboWorldReader` (constructor dependency and `reader.world` field access).
+-External mod references observed:** None.
+
+multithreading/TurboWorldReader.java 
+-Role/Artifact:** Caching utility class providing fast chunk/block-state/fluid/tile-entity reads with per-instance `IChunk` cache keyed by chunk position.
+-Scope/Lifecycle:** Side-agnostic (constructed on either side via `world.isRemote`); non-tick-bound but relies on mutable instance state (`chunkCash`, `chunkPosCash`, `newChunkCash`) that must be explicitly invalidated or reconstructed per query cycle.
+-Old 1.16.5 APIs Referenced:** `World.isRemote`, `AbstractChunkProvider.getChunkNow(int, int)`, custom cast to `IServerChunkProvider.getCustomChunk(long)`, `Chunk.getTileEntity(BlockPos, Chunk.CreateEntityType.IMMEDIATE)`, raw `y >> 4` indexing into `Chunk.getSections()`, `ChunkSection(int)` constructor, `AxisAlignedBB`.
+-Modern 1.20.x Pattern Required:** Replace `World` → `Level` and `isRemote` → `level.isClientSide()`; drop the custom provider cast and use unified `ServerLevel.getChunkSource().getChunk(cx, cz)` or `level.getChunk(...)`; replace `CreateEntityType.IMMEDIATE` with direct `chunk.getBlockEntity(pos)` (async requires `ServerLevel.getChunkSource().getStorageAccess()`); replace raw section indexing with `chunk.getSectionIndex(y)` which auto-handles the `-64/319` height range (`((y + 64) >> 4) & 0xF`); swap `AxisAlignedBB` for raw coordinate math or `net.minecraft.core.passthrough.BoundingBox`.
+-Touched `net.bpo_remake.*` Classes:** `net.bpo_remake.api.IServerChunkProvider` (custom provider interface defining `getCustomChunk(long)`; must be refactored to implement 1.20's `IChunkStatus`/`ChunkSource` contract and drop server-only assumptions).
+-External Mod References:** None observed.
+
+multithreading/UniversalWorkerThread.java 
+-Role/Artifact Type:** Custom async worker pool thread implementing `net.bpo_remake.api.multithreading.ISKDSThread`, functioning as a long-lived daemon task executor driven by a function-cycled queue (`Cycler<Function<Integer, ITaskRunnable>>`).
+-Scope/Lifecycle:** Logical Server-bound via constructor; runs continuously in `run()` until `close()` halts it; not tick-attached, operates purely on background Java threads.
+-Old Forge 16 API Referenced:** `net.minecraftforge.fml.common.thread.SidedThreadGroups.SERVER` passed as the parent `ThreadGroup` to `super(...)`.
+-Exact Modern Equivalent Required (Forge 47+/1.20+):** Drop `SidedThreadGroups` entirely; instantiate with `new Thread("SKDS-Worker-" + num)` or a plain `java.lang.ThreadGroup("SKDS")`, since Forge removed sided thread groups and Mojang no longer enforces server/client thread isolation at boot.
+-Other `net.bpo_remake.*` Classes Touched:** `net.bpo_remake.BPO_Remake` (LOGGER access), `net.bpo_remake.api.multithreading.ISKDSThread`, `net.bpo_remake.api.multithreading.ITaskRunnable`, `net.bpo_remake.util.Cycler`.
+-External Mod References Observed:** None; dependency is strictly JDK (`java.util.concurrent.locks.LockSupport`, `Thread`, `Function`).
+

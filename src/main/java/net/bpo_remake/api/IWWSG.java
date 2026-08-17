@@ -1,0 +1,12 @@
+package net.bpo_remake.api;
+
+import net.minecraft.core.BlockPos;
+
+public interface IWWSG {
+	public IWWS getTyped(Class<? extends IWWS> type);
+	public double getSqDistToNBP(BlockPos pos);
+	public boolean isPosReady(long pos);
+	public boolean banPos(long pos);
+	public boolean unbanPos(long pos);
+	public void addWWS(IWWS wws);
+}

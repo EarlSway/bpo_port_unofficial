@@ -1,0 +1,33 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "net.bpo_remake.mixins",
+  "target": "@env(DEFAULT)",  
+  "refmap": "mixins.bpo_remake.refmap.json",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    
+    "block.FallingBlockMixin",
+    "block.BlockMixin",
+    "WorldMixin",
+    "ExplosionMixin",
+    "ServerLevelMixin",
+    "multithreading.ChunkSectionMixin",
+    "multithreading.PalettedContainerMixin",
+    "multithreading.ServerChunkProviderMixin",
+    "multithreading.MinecraftServerMixin",
+
+    "custom.ClientboundLevelChunkPacketDataMixin",
+    "custom.ChunkMixin",
+    "custom.ChunkManagerMixin",
+    "custom.LevelMixin",
+    "custom.BlockMixin"
+  ],
+  "client": [
+  ],
+  "server": [
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

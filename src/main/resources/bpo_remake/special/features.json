@@ -1,0 +1,101 @@
+{
+	"leaf": {
+		"type": "LEAVES",
+		"blocks": [
+			"#minecraft:leaves"
+		]
+	},
+	"beam": {
+		"type": "LOGS",
+		"blocks": [
+			"#minecraft:logs",
+			"minecraft:bone_block",
+			"minecraft:quartz_pillar"
+		]
+	},
+	"explodable": {
+		"type": "TNT",
+		"blocks": [
+			"#minecraft:doors",
+			"minecraft:tnt",
+			"#forge:chests"
+		]
+	},
+	"grass": {
+		"type": "TRANSFORM",
+		"triggers": {
+			"fall": {
+				"val": true,
+				"to": {
+					"Name": "minecraft:grass_block"
+				}
+			},
+			"land": {
+				"val": 10.0,
+				"to": {
+					"Name": "minecraft:dirt"
+				}
+			},
+			"explode": {
+				"val": 10.0,
+				"to": {
+					"Name": "minecraft:dirt"
+				}
+			}
+		},
+		"blocks": [
+			"minecraft:grass_block",
+			"minecraft:podzol",
+			"minecraft:moss_block"
+		]
+	},
+	"stone": {
+		"type": "TRANSFORM",
+		"triggers": {
+			"fall": {
+				"val": false,
+				"to": {}
+			},
+			"land": {
+				"val": 5.0,
+				"to": {
+					"Name": "minecraft:cobblestone"
+				}
+			},
+			"explode": {
+				"val": 10.0,
+				"to": {
+					"Name": "minecraft:cobblestone"
+				}
+			}
+		},
+		"blocks": [
+			"minecraft:stone"
+		]
+	},
+	"deepslate": {
+		"type": "TRANSFORM",
+		"triggers": {
+			"fall": {
+				"val": false,
+				"to": {}
+			},
+			"land": {
+				"val": 5.0,
+				"to": {
+					"Name": "minecraft:cobbled_deepslate"
+				}
+			},
+			"explode": {
+				"val": 10.0,
+				"to": {
+					"Name": "minecraft:cobbled_deepslate"
+				}
+			}
+		},
+		"blocks": [
+			"minecraft:deepslate"
+		]
+	}
+
+}

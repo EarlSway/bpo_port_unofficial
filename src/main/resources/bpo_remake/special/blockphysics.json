@@ -1,0 +1,737 @@
+{
+    "Planks_and_Wood": {
+        "mass": 500.0,
+        "strength": 25.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 4,
+        "linear": 4,
+        "arc": 0,
+        "falling": true,
+        "ceiling": true,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:planks",
+            "#minecraft:wooden_stairs",
+            "#minecraft:wooden_slabs",
+            "minecraft:tnt",
+            "minecraft:bamboo_mosaic",
+            "minecraft:bamboo_block"
+        ]
+    },
+    "woods": {
+        "mass": 2000.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 6,
+        "linear": 5,
+        "arc": 0,
+        "falling": true,
+        "ceiling": true,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [
+            "#minecraft:leaves",
+            "#minecraft:wart_blocks"
+        ],
+        "natural": {
+            "diagonal": true
+        },
+        "blocks": [
+            "#minecraft:logs",
+            "minecraft:quartz_pillar"
+        ]
+    },
+    "Stone": {
+        "mass": 4000.0,
+        "strength": 100.0,
+        "bounce": 0.0,
+        "slideChance": 0.6,
+        "radial": 0,
+        "linear": 1,
+        "arc": 3,
+        "falling": true,
+        "ceiling": true,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#forge:stone",
+            "#minecraft:stone_ore_replaceables",
+            "#minecraft:terracotta",
+            "#forge:ores_in_ground/stone"
+        ]
+    },
+    "sandstone": {
+        "mass": 3000.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 1,
+        "arc": 3,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#forge:sandstone"
+        ]
+    },
+    "Bricks": {
+        "mass": 4000.0,
+        "strength": 150.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 2,
+        "linear": 3,
+        "arc": 5,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:stone_bricks",
+            "minecraft:bricks"
+        ]
+    },
+    "mud_bricks": {
+        "mass": 2500.0,
+        "strength": 60.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 1,
+        "linear": 1,
+        "arc": 2,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:mud_bricks",
+            "minecraft:mud_brick_stairs",
+            "minecraft:mud_brick_slab",
+            "minecraft:packed_mud",
+            "minecraft:mud_bricks"
+        ]
+    },
+    "mus": {
+        "mass": 500.0,
+        "strength": 0.7,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "natural": {
+            "falling": false
+        },
+        "blocks": [
+            "minecraft:brown_mushroom_block",
+            "minecraft:red_mushroom_block"
+        ]
+    },
+    "mus2": {
+        "mass": 500.0,
+        "strength": 10.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:mushroom_stem"
+        ]
+    },
+    "sand": {
+        "mass": 2000.0,
+        "strength": 8.0,
+        "bounce": 0.0,
+        "slideChance": 0.85,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": true,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "natural": {
+            "arc": 1,
+            "slide": false
+        },
+        "blocks": [
+            "#forge:sand",
+            "#forge:gravel"
+        ]
+    },
+    "Dirt_and_Mud": {
+        "mass": 2000.0,
+        "strength": 10.0,
+        "bounce": 0.0,
+        "slideChance": 0.4,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": true,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "natural": {
+            "slide": false,
+            "arc": 1
+        },
+        "blocks": [
+            "minecraft:dirt",
+            "minecraft:coarse_dirt",
+            "minecraft:mud"
+        ]
+    },
+    "cobble": {
+        "mass": 4000.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.85,
+        "radial": 0,
+        "linear": 0,
+        "arc": 3,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#forge:cobblestone"
+        ]
+    },
+    "grass": {
+        "mass": 2000.0,
+        "strength": 10.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "natural": {
+            "arc": 1,
+            "slide": false
+        },
+        "blocks": [
+            "minecraft:grass_block",
+            "minecraft:podzol",
+            "minecraft:mycelium",
+            "minecraft:rooted_dirt",
+            "minecraft:moss_block",
+            "minecraft:muddy_mangrove_roots",
+            "minecraft:grass_path"
+        ]
+    },
+    "Wool": {
+        "mass": 50.0,
+        "strength": 0.5,
+        "bounce": 0.5,
+        "slideChance": 0.1,
+        "radial": 2,
+        "linear": 2,
+        "arc": 0,
+        "falling": true,
+        "ceiling": true,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:wool"
+        ]
+    },
+    "slime": {
+        "mass": 1000.0,
+        "strength": 10.0,
+        "bounce": 0.7,
+        "slideChance": 0.5,
+        "radial": 2,
+        "linear": 2,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:slime_block"
+        ]
+    },
+    "bones": {
+        "mass": 700.0,
+        "strength": 25.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 4,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "natural": {
+            "diagonal": true
+        },
+        "blocks": [
+            "minecraft:bone_block"
+        ]
+    },
+    "scaff": {
+        "mass": 50.0,
+        "strength": 10.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": false,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:scaffolding"
+        ]
+    },
+    "soul_sand": {
+        "mass": 2000.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.0,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": true,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "natural": {
+            "falling": false
+        },
+        "blocks": [
+            "minecraft:soul_sand",
+            "minecraft:soul_soil"
+        ]
+    },
+    "endstone": {
+        "mass": 5000.0,
+        "strength": 150.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 2,
+        "linear": 2,
+        "arc": 2,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:end_stone"
+        ]
+    },
+    "netherrack": {
+        "mass": 2000.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 2,
+        "linear": 2,
+        "arc": 2,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": true,
+        "attachIgnore": [],
+        "natural": {
+            "falling": false
+        },
+        "blocks": [
+            "minecraft:netherrack",
+            "minecraft:basalt"
+        ]
+    },
+    "leaves": {
+        "mass": 50.0,
+        "strength": 0.01,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 6,
+        "linear": 5,
+        "arc": 0,
+        "falling": true,
+        "ceiling": true,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [
+            "#minecraft:logs"
+        ],
+        "blocks": [
+            "#minecraft:leaves",
+            "#minecraft:wart_blocks"
+        ]
+    },
+    "glowstone": {
+        "mass": 2000.0,
+        "strength": 10.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 2,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": true,
+        "attach": false,
+        "attachIgnore": [],
+        "natural": {
+            "falling": false
+        },
+        "blocks": [
+            "minecraft:glowstone",
+            "minecraft:redstone_lamp",
+            "minecraft:pearlescent_froglight",
+            "minecraft:verdant_froglight",
+            "minecraft:ochre_froglight"
+        ]
+    },
+    "glass": {
+        "mass": 2000.0,
+        "strength": 10.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 2,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": true,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "#forge:glass",
+            "#forge:glass/silica",
+            "#forge:glass_panes",
+            "#forge:stained_glass",
+            "#forge:stained_glass_panes",
+            "#minecraft:impermeable",
+            "#minecraft:ice"
+        ]
+    },
+    "Heavy_Stone_and_Obsidian": {
+        "mass": 8000.0,
+        "strength": 250.0,
+        "bounce": 0.0,
+        "slideChance": 0.8,
+        "radial": 1,
+        "linear": 1,
+        "arc": 5,
+        "falling": true,
+        "ceiling": true,
+        "fragile": false,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:base_stone_overworld",
+            "#minecraft:base_stone_nether",
+            "#forge:end_stones",
+            "#forge:ores_in_ground/deepslate",
+            "#forge:obsidian",
+            "#minecraft:needs_diamond_tool"
+        ]
+    },
+    "Bamboo": {
+        "mass": 400.0,
+        "strength": 20.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 6,
+        "linear": 5,
+        "arc": 0,
+        "falling": true,
+        "ceiling": true,
+        "fragile": false,
+        "slide": false,
+        "hanging": true,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:bamboo_blocks"
+        ]
+    },
+    "Heavy_Metals": {
+        "mass": 12000.0,
+        "strength": 200.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 4,
+        "linear": 4,
+        "arc": 5,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": true,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:raw_iron_block",
+            "minecraft:netherite_block",
+            "#forge:ores/netherite_scrap",
+            "minecraft:iron_block",
+            "minecraft:copper_block",
+            "minecraft:gold_block",
+            "minecraft:raw_copper_block",
+            "minecraft:raw_gold_block"
+        ]
+    },
+    "Hanging_Decorations": {
+        "mass": 10.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.0,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": true,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:all_hanging_signs",
+            "minecraft:hanging_roots"
+        ]
+    },
+    "fragile": {
+        "mass": 10.0,
+        "strength": 0.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": false,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:bell",
+            "minecraft:ladder",
+            "#minecraft:wool_carpets",
+            "#minecraft:candle_cakes",
+            "#minecraft:saplings",
+            "#minecraft:crops",
+            "#minecraft:rails",
+            "#minecraft:candle"
+        ]
+    },
+    "standing": {
+        "mass": 10.0,
+        "strength": 0.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": true,
+        "slide": false,
+        "hanging": false,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "#minecraft:flower_pots",
+            "#minecraft:beds",
+            "#minecraft:campfires",
+            "minecraft:brewing_stand"
+        ]
+    },
+    "copper": {
+        "mass": 8000.0,
+        "strength": 150.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 4,
+        "linear": 4,
+        "arc": 5,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": true,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:cut_copper_slab",
+            "minecraft:cut_copper_stairs",
+            "minecraft:cut_copper",
+            "minecraft:weathered_copper",
+            "minecraft:weathered_cut_copper_slab",
+            "minecraft:weathered_cut_copper_stairs",
+            "minecraft:weathered_cut_copper",
+            "minecraft:oxidized_copper",
+            "minecraft:oxidized_cut_copper_slab",
+            "minecraft:oxidized_cut_copper_stairs",
+            "minecraft:oxidized_cut_copper",
+            "minecraft:exposed_copper",
+            "minecraft:exposed_cut_copper_slab",
+            "minecraft:exposed_cut_copper_stairs",
+            "minecraft:exposed_cut_copper",
+            "minecraft:waxed_copper_block",
+            "minecraft:waxed_cut_copper_slab",
+            "minecraft:waxed_cut_copper_stairs",
+            "minecraft:waxed_cut_copper",
+            "minecraft:waxed_weathered_copper",
+            "minecraft:waxed_weathered_cut_copper_slab",
+            "minecraft:waxed_weathered_cut_copper_stairs",
+            "minecraft:waxed_weathered_cut_copper",
+            "minecraft:waxed_exposed_copper",
+            "minecraft:waxed_exposed_cut_copper_slab",
+            "minecraft:waxed_exposed_cut_copper_stairs",
+            "minecraft:waxed_exposed_cut_copper",
+            "minecraft:waxed_oxidized_copper",
+            "minecraft:waxed_oxidized_cut_copper_slab",
+            "minecraft:waxed_oxidized_cut_copper_stairs",
+            "minecraft:waxed_oxidized_cut_copper"
+        ]
+    },
+    "chain": {
+        "mass": 800.0,
+        "strength": 30.0,
+        "bounce": 0.0,
+        "slideChance": 0.2,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": true,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:chain",
+            "minecraft:soul_lantern",
+            "minecraft:lantern"
+        ]
+    },
+    "Fences": {
+        "mass": 1000.0,
+        "strength": 20.0,
+        "bounce": 0.0,
+        "slideChance": 0.2,
+        "radial": 1,
+        "linear": 3,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": true,
+        "attach": true,
+        "attachIgnore": [],
+        "blocks": [
+            "#forge:fences"
+        ]
+    },
+    "Hanging_Stone": {
+        "mass": 3000.0,
+        "strength": 50.0,
+        "bounce": 0.0,
+        "slideChance": 0.5,
+        "radial": 0,
+        "linear": 0,
+        "arc": 0,
+        "falling": true,
+        "ceiling": false,
+        "fragile": false,
+        "slide": false,
+        "hanging": true,
+        "attach": false,
+        "attachIgnore": [],
+        "blocks": [
+            "minecraft:pointed_dripstone"
+        ]
+    }
+}

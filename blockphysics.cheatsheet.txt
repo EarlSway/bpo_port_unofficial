@@ -1,0 +1,45 @@
+1. Distance & Spanning Controls (How far physics checks extend)
+    linear: Controls straight horizontal beam length in checkPane. Defines how many blocks out a single beam can extend horizontally from a wall before falling.
+    radial: Controls 2D floor expansion in radialize. Defines how far horizontal support can spread outwards like a platform or grid. Keep this value low (3–6 max) for performance, as higher numbers expand exponentially in BFS.
+    arc: Controls gap-bridging in checkArc. A value of 0 means wood cannot form self-supporting arches over gaps. Setting this higher (e.g., 4 or 5) lets you build vaulted roofs or bridges without under-supports.
+    ceiling: Boolean. When true, enables checkCeiling, allowing the material to form suspended horizontal ceilings anchored on opposite sides (up to 32 blocks apart).
+
+2. Weight & Structure Limits (When does it collapse?)
+    mass: The weight of a single block. As the code checks along a support path, it adds mass * G to the accumulated force.
+    strength: The maximum accumulated force this block type can hold. Rule of thumb: strength must be significantly higher than mass * G * max_span if you want long structures to stay up.
+    falling: If false, the block acts as an infinite anchor (like bedrock or deep dirt) and will never trigger physics checks on itself. If true, it requires structural connection to survive.
+    fragile: If true, the block breaks instantly when unsupported rather than falling as an entity.
+    
+3. Attachment & Anchor Rules (Where can it glue?)
+    attach: Boolean. Controls whether this block can stick laterally (side-to-side) to other materials.
+    attachIgnore: A list of block tags/IDs this material refuses to draw support from. Excellent for stopping unintended anchor points (like leaves, grass, or glass).
+    hanging: Boolean. If true, enables checkUpray, allowing blocks to suspend straight downward from ceiling support (like chains, stalactites, or lanterns).
+    natural (diagonal): Enables checkDiagonal. Allows support to transfer diagonally downward, which helps natural tree structures spread out without collapsing.
+
+
+
+    	"woods": {
+		"mass": 2000.0,
+		"strength": 50.0,
+		"bounce": 0.0,
+		"slideChance": 0.5,
+		"radial": 6,
+		"linear": 5,
+		"arc": 0,
+		"falling": true,
+		"ceiling": true,
+		"fragile": false,
+		"slide": false,
+		"hanging": false,
+		"attach": true,
+		"attachIgnore": [
+			"#minecraft:leaves",
+			"#minecraft:wart_blocks"
+		],
+		"natural": {
+			"diagonal": true
+		},
+		"blocks": [
+			"#minecraft:logs"
+		]
+	},
